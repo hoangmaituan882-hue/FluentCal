@@ -593,6 +593,10 @@ function openStripMenu(h: ResolvedHabit, e: MouseEvent) {
   border-radius: 18px;
 }
 
+.ths-card.compact .ths-row {
+  min-height: 46px;
+}
+
 /* ── Header ── */
 .ths-head {
   display: flex;

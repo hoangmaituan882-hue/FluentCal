@@ -278,6 +278,7 @@ describe('habits engine (check, count, quit & anti-guilt strength)', () => {
 
     // Quick-cycle widget styles forward & backward with clean wrap-around
     expect(nextHabitWidgetStyle('window', 1)).toBe('spectrum');
+    expect(nextHabitWidgetStyle('rings', 1)).toBe('pie7');
     expect(nextHabitWidgetStyle('heatmap', 1)).toBe('window');
     expect(nextHabitWidgetStyle('window', -1)).toBe('heatmap');
   });

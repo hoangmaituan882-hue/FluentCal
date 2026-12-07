@@ -179,6 +179,7 @@ export const HABIT_WIDGET_STYLES: HabitWidgetStyleSpec[] = [
   { key: 'gauge', label: '仪表标尺', short: '仪表', tagline: '双弧 + 游标尺', desc: '双弧仪表盘 + 精密刻度游标尺' },
   { key: 'bars', label: '基准横条', short: '横条', tagline: '4 日目标对比', desc: '近 4 日横向对比条 + 目标基准斜纹区' },
   { key: 'rings', label: '七日圆环', short: '圆环', tagline: '点环直接打卡', desc: '交错七日圆环表盘，点圆环直接打卡' },
+  { key: 'pie7', label: '周切片', short: '切片', tagline: '7 日切片连胜', desc: '七日扇形切片进度与连胜火苗' },
   { key: 'pillars', label: '周度柱阵', short: '柱阵', tagline: '4 周液柱达成', desc: '近 4 周液态柱状达成率对比' },
   { key: 'journey', label: '里程轨迹', short: '轨迹', tagline: '连胜站点轨道', desc: '站点式连续天数与下一里程碑轨道' },
   { key: 'heatmap', label: '热力矩阵', short: '热力', tagline: '16 周贡献格', desc: '16 周 GitHub 风格贡献热力方块' },

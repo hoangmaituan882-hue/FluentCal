@@ -109,6 +109,7 @@ export type HabitWidgetStyle =
   | 'window'
   | 'spectrum'
   | 'rings'
+  | 'pie7'
   | 'bars'
   | 'gauge'
   | 'journey'

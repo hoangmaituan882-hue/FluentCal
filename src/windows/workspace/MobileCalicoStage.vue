@@ -199,6 +199,31 @@ const selectedTimedItems = computed(() =>
   selectedOccurrences.value.filter((o) => !!o.task.time && o.start === o.end),
 );
 
+type MobileTimedFlowItem =
+  | { kind: 'occ'; key: string; occ: Occurrence }
+  | { kind: 'divider'; key: '__calico_done_sep__'; count: number };
+
+const mobileTimedFlow = computed<MobileTimedFlowItem[]>(() => {
+  const active: Occurrence[] = [];
+  const done: Occurrence[] = [];
+  for (const o of selectedTimedItems.value) {
+    if (o.done) done.push(o);
+    else active.push(o);
+  }
+  const out: MobileTimedFlowItem[] = active.map((occ) => ({
+    kind: 'occ',
+    key: `timed:${occ.task.id}:${occ.date}`,
+    occ,
+  }));
+  if (done.length > 0) {
+    out.push({ kind: 'divider', key: '__calico_done_sep__', count: done.length });
+    for (const occ of done) {
+      out.push({ kind: 'occ', key: `timed:${occ.task.id}:${occ.date}`, occ });
+    }
+  }
+  return out;
+});
+
 const selectedLunar = computed(() => dayInfo(ui.selected));
 
 const selectedDayHeadingText = computed(() => {
@@ -819,54 +844,59 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- Timed Event Rows (1:1 'Morning Run | 6:30 - 7:00' style with left vertical color bar) -->
-          <div v-if="selectedTimedItems.length" class="calico-timed-list">
-            <article
-              v-for="o in selectedTimedItems"
-              :key="`timed:${o.task.id}:${o.date}`"
-              class="calico-timed-row"
-              :class="{ done: o.done }"
-              @click="emit('openTask', o.task.id)"
-              @contextmenu="onTaskMenu($event, o.task)"
-            >
-              <span
-                class="calico-row-bar"
-                :style="{ background: occAccentHex(o.task) }"
-                aria-hidden="true"
-              />
-
-              <div class="calico-row-main">
-                <div class="calico-row-title">{{ o.task.title }}</div>
-                <div v-if="taskSubtitle(o.task)" class="calico-row-sub">
-                  <svg class="calico-nav-arrow" viewBox="0 0 12 12" aria-hidden="true">
-                    <path
-                      d="M1.8 5.6 10.2 1.8 6.4 10.2 5.2 6.8 1.8 5.6Z"
-                      fill="currentColor"
-                    />
-                  </svg>
-                  <span>{{ taskSubtitle(o.task) }}</span>
-                </div>
+          <!-- Timed Event Rows with FLIP Done Migration -->
+          <TransitionGroup v-if="mobileTimedFlow.length" name="calico-flow" tag="div" class="calico-timed-list">
+            <template v-for="item in mobileTimedFlow" :key="item.key">
+              <div v-if="item.kind === 'divider'" class="calico-done-sep">
+                <span class="calico-done-label tabular">已完成 ({{ item.count }})</span>
               </div>
 
-              <div class="calico-row-right">
-                <span class="calico-row-time">
-                  <strong>{{ formatStartTime(o.task.time) }}</strong>
-                  <em> - {{ formatEndTime(o.task.time, o.task.duration) }}</em>
-                </span>
-                <TaskCheckButton
-                  :checked="o.done"
-                  :accent-color="occAccentHex(o.task)"
-                  :size="21"
-                  :label="o.done ? '标记未完成' : '标记已完成'"
-                  @toggle="toggleOccDone(o)"
+              <article
+                v-else
+                class="calico-timed-row"
+                :class="{ done: item.occ.done }"
+                @click="emit('openTask', item.occ.task.id)"
+                @contextmenu="onTaskMenu($event, item.occ.task)"
+              >
+                <span
+                  class="calico-row-bar"
+                  :style="{ background: item.occ.done ? (isDark ? '#17A354' : '#108A47') : occAccentHex(item.occ.task) }"
+                  aria-hidden="true"
                 />
-              </div>
-            </article>
-          </div>
+
+                <div class="calico-row-main">
+                  <div class="calico-row-title">{{ item.occ.task.title }}</div>
+                  <div v-if="taskSubtitle(item.occ.task)" class="calico-row-sub">
+                    <svg class="calico-nav-arrow" viewBox="0 0 12 12" aria-hidden="true">
+                      <path
+                        d="M1.8 5.6 10.2 1.8 6.4 10.2 5.2 6.8 1.8 5.6Z"
+                        fill="currentColor"
+                      />
+                    </svg>
+                    <span>{{ taskSubtitle(item.occ.task) }}</span>
+                  </div>
+                </div>
+
+                <div class="calico-row-right">
+                  <span class="calico-row-time">
+                    <strong>{{ formatStartTime(item.occ.task.time) }}</strong>
+                    <em> - {{ formatEndTime(item.occ.task.time, item.occ.task.duration) }}</em>
+                  </span>
+                  <TaskCheckButton
+                    :checked="item.occ.done"
+                    :accent-color="item.occ.done ? (isDark ? '#17A354' : '#108A47') : '#108A47'"
+                    :size="22"
+                    :label="item.occ.done ? '标记未完成' : '标记已完成'"
+                    @toggle="toggleOccDone(item.occ)"
+                  />
+                </div>
+              </article>
+            </template>
+          </TransitionGroup>
 
           <!-- Empty Day State -->
           <div v-if="!selectedAllDayItems.length && !selectedTimedItems.length" class="calico-empty-day">
-            <span class="calico-empty-txt">当天暂无日程安排</span>
+            <span class="calico-empty-txt">当天无日程</span>
           </div>
 
           <!-- Inline Quick Add Row -->
@@ -1348,8 +1378,44 @@ onBeforeUnmount(() => {
   background: var(--ws-card-subtle);
 }
 
+.calico-done-sep {
+  display: flex;
+  align-items: center;
+  padding: 10px 2px 3px;
+  margin-top: 4px;
+  border-top: 1px solid var(--ws-hairline);
+}
+
+.calico-done-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ws-ink-muted);
+}
+
+.calico-flow-move {
+  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.calico-flow-enter-active {
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.calico-flow-leave-active {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 180ms ease;
+}
+
+.calico-flow-enter-from,
+.calico-flow-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
 .calico-timed-row.done {
-  opacity: 0.52;
+  opacity: 0.72;
 }
 
 .calico-row-bar {
@@ -1379,7 +1445,8 @@ onBeforeUnmount(() => {
 }
 
 .calico-timed-row.done .calico-row-title {
-  text-decoration: line-through;
+  color: var(--ws-ink-muted);
+  font-weight: 500;
 }
 
 .calico-row-sub {

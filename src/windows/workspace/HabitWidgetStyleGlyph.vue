@@ -51,6 +51,18 @@ withDefaults(
       <circle cx="49" cy="21" r="5" stroke="currentColor" stroke-width="2.1" opacity=".24" />
     </template>
 
+    <template v-else-if="styleKey === 'pie7'">
+      <circle cx="9" cy="16" r="4" fill="currentColor" />
+      <circle cx="20" cy="16" r="4" fill="currentColor" />
+      <circle cx="32" cy="16" r="5.2" stroke="currentColor" stroke-width="1.3" />
+      <path d="M32 16 L32 12 A4 4 0 0 1 36 16 Z" fill="currentColor" />
+      <path d="M32 16 L36 16 A4 4 0 0 1 32 20 Z" fill="currentColor" opacity=".82" />
+      <path d="M32 16 L32 20 A4 4 0 0 1 28 16 Z" fill="currentColor" opacity=".22" />
+      <path d="M32 16 L28 16 A4 4 0 0 1 32 12 Z" fill="currentColor" opacity=".22" />
+      <circle cx="44" cy="16" r="4" fill="currentColor" opacity=".22" />
+      <circle cx="55" cy="16" r="4" fill="currentColor" opacity=".22" />
+    </template>
+
     <template v-else-if="styleKey === 'bars'">
       <rect x="6" y="4" width="30" height="5" rx="2.5" fill="currentColor" opacity=".42" />
       <rect x="6" y="12.5" width="42" height="5" rx="2.5" fill="currentColor" opacity=".68" />

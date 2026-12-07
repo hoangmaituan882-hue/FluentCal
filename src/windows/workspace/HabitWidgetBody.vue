@@ -13,6 +13,8 @@ import {
   type HabitHeatmapCell,
   type ResolvedHabit,
 } from '@/lib/habits';
+import HabitPieDial from './HabitPieDial.vue';
+import HabitStreakFlame from './HabitStreakFlame.vue';
 import NumberPop from './NumberPop.vue';
 
 const props = withDefaults(
@@ -117,6 +119,43 @@ const RING_C = 2 * Math.PI * RING_R;
 function ringOffset(ratio: number): number {
   return RING_C * (1 - Math.max(0, Math.min(1, ratio)));
 }
+
+// 1b. Pie7 (Video-inspired 7-day N-slice pie strip + ignitable streak flame)
+const pie7Days = computed(() => {
+  if (props.widgetStyle !== 'pie7') return [];
+  const raw = buildHabitWeekRings(
+    props.habit.meta,
+    props.habit.task.start,
+    props.selectedDay,
+    props.today,
+    props.weekStart,
+  );
+  const meta = props.habit.meta;
+  const step = meta.kind === 'count' && meta.step && meta.step > 0 ? meta.step : 1;
+  const cleanStepSlices =
+    meta.kind === 'count' && meta.target > 1 && meta.target % step === 0
+      ? Math.round(meta.target / step)
+      : Math.round(meta.target);
+
+  return raw.map((d) => {
+    let pieDone = d.state === 'done' ? 1 : 0;
+    let pieTotal = 1;
+    if (meta.kind === 'count' && meta.target > 1) {
+      if (cleanStepSlices >= 2 && cleanStepSlices <= 8) {
+        pieTotal = cleanStepSlices;
+        pieDone = Math.min(pieTotal, Math.floor(d.value / step));
+      } else {
+        pieTotal = 10;
+        pieDone = Math.round(d.ratio * 10);
+      }
+    }
+    return {
+      ...d,
+      pieDone,
+      pieTotal,
+    };
+  });
+});
 
 // 2. Bars (multi-day horizontal comparison bars + goal threshold line + hatched zone)
 const recentBars = computed(() =>
@@ -380,6 +419,50 @@ function formatCompactNum(v: number): string {
         </button>
       </div>
     </div>
+
+      <!-- ══ 1b. PIE7: Video-Inspired 7-Day N-Slice Pie Strip + Ignitable Streak Flame ══ -->
+      <div v-else-if="widgetStyle === 'pie7'" key="pie7" class="hwb-pie7-deck">
+        <div class="hwb-pie7-top">
+          <div class="hwb-pie7-stat tabular">
+            <strong>
+              <template v-if="habit.meta.kind === 'count'">
+                {{ formatCompactNum(habit.day.value) }}/{{ formatCompactNum(habit.meta.target) }}{{ habit.meta.unit ? ` ${habit.meta.unit}` : '' }}
+              </template>
+              <template v-else>
+                {{ habit.day.state === 'done' ? '已达成' : `本周 ${habit.week.done}/${habit.week.target}` }}
+              </template>
+            </strong>
+          </div>
+          <HabitStreakFlame
+            :streak="habit.currentStreak"
+            :ignited="habit.day.state === 'done'"
+            compact
+          />
+        </div>
+
+        <div class="hwb-pie7-row">
+          <button
+            v-for="d in pie7Days"
+            :key="d.iso"
+            type="button"
+            class="hwb-pie7-btn"
+            :class="{ active: d.isSelected, today: d.isToday, future: d.isFuture }"
+            :disabled="d.isFuture"
+            :title="`周${d.label} (${d.iso})`"
+            @click.stop="emit('toggleDay', d.iso)"
+          >
+            <span class="hwb-pie7-wk">{{ d.label }}</span>
+            <HabitPieDial
+              :done="d.pieDone"
+              :total="d.pieTotal"
+              :size="30"
+              :focused="d.isSelected"
+              :is-future="d.isFuture"
+              :settled-all-done="d.state === 'done'"
+            />
+          </button>
+        </div>
+      </div>
 
       <!-- ══ 2. BARS: Multi-Day Horizontal Goal Bars + Vertical Target Line & Hatched Zone ══ -->
       <div
@@ -1165,6 +1248,81 @@ function formatCompactNum(v: number): string {
   font-size: 12px;
   font-weight: 900;
   color: #d97706;
+}
+
+/* ── 1b. PIE7: 7-Day N-Slice Pie Strip + Streak Flame ── */
+.hwb-pie7-deck {
+  padding: 10px 12px 9px;
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--fc-ink) 5%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  --hpd-emerald: var(--fc-fill);
+  --hpd-gap: color-mix(in srgb, var(--fc-bg, #ffffff) 92%, var(--fc-ink) 5%);
+  --hpd-empty: color-mix(in srgb, var(--fc-ink) 12%, transparent);
+  --hpd-future: color-mix(in srgb, var(--fc-ink) 6%, transparent);
+  --hpd-focus: var(--fc-ink);
+}
+
+.hwb-pie7-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hwb-pie7-stat {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--fc-ink);
+  letter-spacing: -0.015em;
+}
+
+.hwb-pie7-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.hwb-pie7-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--fc-sub);
+  font: inherit;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease;
+}
+
+.hwb-pie7-btn:not(:disabled):hover {
+  transform: translateY(-1px);
+  color: var(--fc-ink);
+}
+
+.hwb-pie7-btn:not(:disabled):active {
+  transform: scale(0.93);
+}
+
+.hwb-pie7-btn.future {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.hwb-pie7-wk {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.hwb-pie7-btn.active .hwb-pie7-wk,
+.hwb-pie7-btn.today .hwb-pie7-wk {
+  color: var(--fc-ink);
+  font-weight: 760;
 }
 
 /* ── 2. BARS: Apple Sleep-Style Multi-Day Horizontal Goal Bars + Hatched Zone ── */
