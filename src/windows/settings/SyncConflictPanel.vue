@@ -228,6 +228,7 @@ async function handleBulk(choice: 'local' | 'remote') {
 
 <style scoped>
 .sc-panel {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -252,10 +253,6 @@ async function handleBulk(choice: 'local' | 'remote') {
   place-items: center;
   background: color-mix(in srgb, #10a37f 14%, transparent);
   color: #0d8c6d;
-}
-
-:global(html[data-ws-theme='dark']) .sc-clean-ico {
-  color: #34d399;
 }
 
 .sc-clean-body {
@@ -284,10 +281,6 @@ async function handleBulk(choice: 'local' | 'remote') {
   border-radius: 999px;
   color: #0d8c6d;
   background: color-mix(in srgb, #10a37f 14%, transparent);
-}
-
-:global(html[data-ws-theme='dark']) .sc-clean-pill {
-  color: #34d399;
 }
 
 .sc-alert-head {
@@ -321,10 +314,6 @@ async function handleBulk(choice: 'local' | 'remote') {
   color: #d97706;
 }
 
-:global(html[data-ws-theme='dark']) .sc-warn-dot {
-  color: #fbbf24;
-}
-
 .sc-alert-title {
   font-size: 13.5px;
   font-weight: 700;
@@ -351,6 +340,8 @@ async function handleBulk(choice: 'local' | 'remote') {
 }
 
 .sc-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
   border-radius: 14px;
   border: 1px solid var(--card-stroke, rgba(0, 0, 0, 0.09));
   background: var(--card-fill, #ffffff);
@@ -406,18 +397,6 @@ async function handleBulk(choice: 'local' | 'remote') {
   color: #b45309;
 }
 
-:global(html[data-ws-theme='dark']) .sc-kind-tag[data-kind='habit'] {
-  color: #34d399;
-}
-
-:global(html[data-ws-theme='dark']) .sc-kind-tag[data-kind='subscription'] {
-  color: #c4b5fd;
-}
-
-:global(html[data-ws-theme='dark']) .sc-kind-tag[data-kind='countdown'] {
-  color: #fbbf24;
-}
-
 .sc-item-title {
   margin: 0;
   font-size: 13.5px;
@@ -443,11 +422,6 @@ async function handleBulk(choice: 'local' | 'remote') {
   font-weight: 500;
 }
 
-:global(html[data-ws-theme='dark']) .sc-chip {
-  color: #fcd34d;
-  background: rgba(245, 158, 11, 0.18);
-}
-
 .sc-diff-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -458,7 +432,15 @@ async function handleBulk(choice: 'local' | 'remote') {
   grid-template-columns: 1fr;
 }
 
-@media (max-width: 640px) {
+@supports not (container-type: inline-size) {
+  @media (max-width: 640px) {
+    .sc-diff-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+}
+
+@container (max-width: 540px) {
   .sc-diff-grid {
     grid-template-columns: 1fr;
   }
@@ -512,10 +494,6 @@ async function handleBulk(choice: 'local' | 'remote') {
   border-radius: 999px;
   background: rgba(16, 163, 127, 0.14);
   color: #0d8c6d;
-}
-
-:global(html[data-ws-theme='dark']) .sc-winner-tag {
-  color: #34d399;
 }
 
 .sc-side-summary {
@@ -581,11 +559,6 @@ async function handleBulk(choice: 'local' | 'remote') {
   color: #b45309;
 }
 
-:global(html[data-ws-theme='dark']) .sc-btn.ghost {
-  color: #fbbf24;
-  border-color: rgba(251, 191, 36, 0.35);
-}
-
 .sc-btn.subtle {
   border-color: transparent;
   background: transparent;
@@ -607,10 +580,6 @@ async function handleBulk(choice: 'local' | 'remote') {
   color: #0d8c6d;
 }
 
-:global(html[data-ws-theme='dark']) .sc-notice {
-  color: #34d399;
-}
-
 .sc-list-leave-active {
   transition: opacity 200ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -618,5 +587,40 @@ async function handleBulk(choice: 'local' | 'remote') {
 .sc-list-leave-to {
   opacity: 0;
   transform: translateY(-6px) scale(0.98);
+}
+</style>
+
+<style>
+html[data-ws-theme='dark'] .sc-clean-ico,
+html[data-theme='dark'] .sc-clean-ico,
+html[data-ws-theme='dark'] .sc-clean-pill,
+html[data-theme='dark'] .sc-clean-pill,
+html[data-ws-theme='dark'] .sc-kind-tag[data-kind='habit'],
+html[data-theme='dark'] .sc-kind-tag[data-kind='habit'],
+html[data-ws-theme='dark'] .sc-winner-tag,
+html[data-theme='dark'] .sc-winner-tag,
+html[data-ws-theme='dark'] .sc-notice,
+html[data-theme='dark'] .sc-notice {
+  color: #34d399;
+}
+html[data-ws-theme='dark'] .sc-warn-dot,
+html[data-theme='dark'] .sc-warn-dot,
+html[data-ws-theme='dark'] .sc-kind-tag[data-kind='countdown'],
+html[data-theme='dark'] .sc-kind-tag[data-kind='countdown'] {
+  color: #fbbf24;
+}
+html[data-ws-theme='dark'] .sc-kind-tag[data-kind='subscription'],
+html[data-theme='dark'] .sc-kind-tag[data-kind='subscription'] {
+  color: #c4b5fd;
+}
+html[data-ws-theme='dark'] .sc-chip,
+html[data-theme='dark'] .sc-chip {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.18);
+}
+html[data-ws-theme='dark'] .sc-btn.ghost,
+html[data-theme='dark'] .sc-btn.ghost {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.35);
 }
 </style>

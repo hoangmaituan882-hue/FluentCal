@@ -10,6 +10,7 @@ import { getSecret, setSecret } from "@/mobile/vault";
 import type { SyncConfig } from "@/mobile/sync-remote";
 import { connectPairCode, scanPairCode } from "@/mobile/pairing";
 import { conflictCount } from "@/composables/syncConflicts";
+import PersonalPassCard from "../settings/PersonalPassCard.vue";
 import SyncConflictPanel from "../settings/SyncConflictPanel.vue";
 
 const draft = ref<SyncConfig>(JSON.parse(JSON.stringify(doc.settings.sync)));
@@ -73,10 +74,32 @@ const accountSub = computed(() => {
   return "登录你的个人 FluentCal 云账号，与电脑和网页实时互通";
 });
 
-const avatarInitials = computed(() => {
-  const clean = accountTitle.value.trim();
-  if (!clean || clean === "个人本地空间") return "FC";
-  return clean.slice(0, 2).toUpperCase();
+const passTone = computed<"ok" | "warn" | "err" | "busy" | "idle">(() => {
+  if (conflictCount.value > 0) return "warn";
+  if (syncStatus.syncing) return "busy";
+  if (syncStatus.error) return "err";
+  if (syncStatus.enabled) return "ok";
+  return "idle";
+});
+
+const passCode = computed(() => {
+  if (conflictCount.value > 0) return "CONFLICT";
+  if (syncStatus.syncing) return "SYNCING";
+  if (syncStatus.error) return "OFFLINE";
+  if (syncStatus.enabled) return "ONLINE";
+  return "LOCAL";
+});
+
+const passChannel = computed(() => {
+  if (!syncStatus.enabled) return "本地存储";
+  if (draft.value.provider === "webdav") return "个人云 / WebDAV";
+  return draft.value.provider.toUpperCase();
+});
+
+const passSyncSummary = computed(() => {
+  if (!syncStatus.enabled) return "";
+  const dev = syncStatus.remoteDevice ? ` · ${syncStatus.remoteDevice}` : "";
+  return `上次同步 ${formatTime(syncStatus.lastSync)}${dev}`;
 });
 
 const formatTime = (at: number | null) => (at ? new Date(at).toLocaleString("zh-CN", { hour12: false }) : "尚无记录");
@@ -221,33 +244,30 @@ function exportBackup() {
 
 <template>
   <div class="m-acc-wrap">
-    <!-- 1. Personal Account Mini-Pass Card -->
-    <section class="sync-card m-acc-hero" aria-label="个人账号与云同步">
-      <div class="sync-heading">
-        <div class="m-id-row">
-          <div class="m-avatar">{{ avatarInitials }}</div>
-          <div class="m-id-meta">
-            <h3>{{ accountTitle }}</h3>
-            <p>{{ accountSub }}</p>
-          </div>
-        </div>
-        <span
-          class="badge"
-          :class="{
-            warn: conflictCount > 0,
-            good: conflictCount === 0 && syncStatus.enabled && !syncStatus.error,
-            bad: conflictCount === 0 && syncStatus.halted,
-          }"
-        >
-          {{ statusText }}
-        </span>
+    <!-- 1. Unified Physical Mobile ID Pass Card -->
+    <PersonalPassCard
+      compact
+      :interactive="false"
+      :display-name="accountTitle"
+      :handle="accountSub"
+      :owner-title="syncStatus.enabled ? '个人云端加密工作台' : '离线移动工作台'"
+      pass-number="FC-01"
+      :status-tone="passTone"
+      :status-code="passCode"
+      :status-label="statusText"
+      :channel-label="passChannel"
+      :sync-summary="passSyncSummary"
+      :protocol-label="Capacitor.isNativePlatform() ? 'KEYSTORE · TLS' : 'MEMORY · TLS'"
+    />
+
+    <!-- 2. Pass Terminal Actions & Sign-In Dock -->
+    <section class="sync-card" aria-label="工牌终端操作">
+      <div class="m-term-head">
+        <span class="m-term-code">PASS TERMINAL // MOBILE SYNC</span>
+        <span v-if="storedSecret" class="m-term-vault">已存密钥</span>
       </div>
 
       <div class="sync-info" aria-live="polite">
-        <p v-if="syncStatus.enabled">
-          上次成功 {{ formatTime(syncStatus.lastSync) }}
-          <span v-if="syncStatus.remoteDevice"> · 云端设备：{{ syncStatus.remoteDevice }}</span>
-        </p>
         <p v-if="syncStatus.error" class="error" role="alert">{{ syncStatus.error }}</p>
       </div>
 
@@ -266,10 +286,15 @@ function exportBackup() {
             个人服务器地址
             <input
               v-model="accountServer"
+              name="server"
               type="url"
               placeholder="https://cal.example.com"
+              autocomplete="url"
               autocapitalize="off"
+              autocorrect="off"
               spellcheck="false"
+              enterkeyhint="next"
+              required
               :disabled="busy"
             />
           </label>
@@ -278,9 +303,13 @@ function exportBackup() {
               个人账号
               <input
                 v-model="accountUser"
+                name="username"
                 autocomplete="username"
                 autocapitalize="off"
+                autocorrect="off"
                 spellcheck="false"
+                enterkeyhint="next"
+                required
                 placeholder="fluentcal"
                 :disabled="busy"
               />
@@ -289,8 +318,11 @@ function exportBackup() {
               访问密码
               <input
                 v-model="accountPass"
+                name="password"
                 type="password"
                 autocomplete="current-password"
+                enterkeyhint="done"
+                :required="!storedSecret"
                 :placeholder="storedSecret ? '留空沿用已存' : '输入密码'"
                 :disabled="busy"
               />
@@ -464,47 +496,37 @@ function exportBackup() {
 }
 
 .sync-card {
-  padding: 16px;
+  padding: 15px;
   border: 1px solid var(--card-stroke);
   border-radius: 16px;
   background: var(--card-fill);
 }
 
-.m-acc-hero {
-  background:
-    radial-gradient(360px 150px at 0% 0%, color-mix(in srgb, #10a37f 10%, transparent), transparent 68%),
-    var(--card-fill);
-}
-
-.sync-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.m-id-row {
+.m-term-head {
   display: flex;
   align-items: center;
-  gap: 11px;
-  min-width: 0;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 9px;
+  margin-bottom: 4px;
+  border-bottom: 1px dashed var(--card-stroke);
 }
 
-.m-avatar {
-  flex: none;
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  background: linear-gradient(145deg, #10a37f, #0ea5e9);
-  color: #ffffff;
-  display: grid;
-  place-items: center;
-  font-size: 14px;
-  font-weight: 800;
+.m-term-code {
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
 }
 
-.m-id-meta {
-  min-width: 0;
+.m-term-vault {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(16, 163, 127, 0.13);
+  color: #0d8c6d;
 }
 
 h3 {

@@ -25,6 +25,7 @@ import {
 } from '@/serverApi';
 import { statusLine, uploadedBy } from '@/lib/syncText';
 import type { SyncProvider } from '@/types';
+import PersonalPassCard from './PersonalPassCard.vue';
 import SyncConflictPanel from './SyncConflictPanel.vue';
 
 watchSync();
@@ -320,11 +321,17 @@ async function handleSignOut() {
   }
 }
 
-// ── Derived Hero Card Identity ──
+// ── Derived Physical Pass Identity (Live-Reflects Profile Customizations in Server Mode) ──
 const heroName = computed(() => {
-  if (isServer) return serverState.account?.displayName || serverState.user || 'FluentCal';
+  if (isServer) return profileDisplayName.value.trim() || serverState.account?.displayName || serverState.user || 'FluentCal';
   if (syncStatus.enabled && davUser.value) return davUser.value;
   return '个人本地空间';
+});
+
+const heroOwnerTitle = computed(() => {
+  if (isServer) return profileTitle.value.trim() || serverState.account?.title || '个人多端加密工作台';
+  if (syncStatus.enabled) return '个人云端加密工作台';
+  return '离线本地工作台';
 });
 
 const heroHandle = computed(() => {
@@ -332,27 +339,34 @@ const heroHandle = computed(() => {
   if (syncStatus.enabled && provider.value === 'webdav' && davUrl.value) {
     return `${davUser.value || 'owner'} · ${stripDavSuffix(davUrl.value).replace(/^https?:\/\//i, '')}`;
   }
-  if (syncStatus.enabled) return `已接入 ${syncStatus.provider || provider.value}`;
-  return '登录你的个人 FluentCal 云账号，在桌面、手机与网页间无感同步';
+  if (syncStatus.enabled) return `${syncStatus.provider || provider.value}`;
+  return '未绑定个人云端服务器';
 });
 
-const heroInitials = computed(() => {
-  const n = heroName.value.trim();
-  if (!n || n === '个人本地空间') return 'FC';
-  const parts = n.split(/[\s._@-]+/).filter(Boolean);
-  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-  return n.slice(0, 2).toUpperCase();
+const heroPassNo = computed(() => {
+  if (isServer) return (profilePassNumber.value.trim() || serverState.account?.passNumber || 'FC-01').toUpperCase();
+  return 'FC-01';
 });
-
-const heroPassNo = computed(() => serverState.account?.passNumber || 'FC-01');
-const heroAccent = computed(() => serverState.account?.avatarColor || '#10A37F');
+const heroAccent = computed(() => {
+  if (isServer) return profileColor.value || serverState.account?.avatarColor || '#10A37F';
+  return '#10A37F';
+});
 const isSignedIn = computed(() => (isServer ? serverState.authenticated : syncStatus.enabled));
 
-const heroStatusTone = computed(() => {
+const heroStatusTone = computed<'ok' | 'warn' | 'err' | 'busy' | 'idle'>(() => {
   if (conflictCount.value > 0) return 'warn';
+  if (syncStatus.syncing) return 'busy';
   if (syncStatus.error) return 'err';
   if (isSignedIn.value) return 'ok';
   return 'idle';
+});
+
+const heroStatusCode = computed(() => {
+  if (conflictCount.value > 0) return 'CONFLICT';
+  if (syncStatus.syncing) return 'SYNCING';
+  if (syncStatus.error) return 'OFFLINE';
+  if (isSignedIn.value) return 'ONLINE';
+  return 'LOCAL';
 });
 
 const heroStatusLabel = computed(() => {
@@ -361,6 +375,24 @@ const heroStatusLabel = computed(() => {
   if (syncStatus.error) return syncStatus.halted ? '同步已暂停' : '同步异常';
   if (isSignedIn.value) return '多端同步已开启';
   return '仅本地存储';
+});
+
+const heroChannelLabel = computed(() => {
+  if (isServer) {
+    const n = serverState.account?.devices?.length ?? 0;
+    return n > 0 ? `${n} 台授权终端` : '独立云端空间';
+  }
+  if (!syncStatus.enabled) return '本地独立存储';
+  if (provider.value === 'webdav') return '个人云 / WebDAV';
+  if (provider.value === 'github') return 'GitHub 私有库';
+  if (provider.value === 'gitee') return 'Gitee 私有库';
+  return '同步盘目录';
+});
+
+const heroProtocolLabel = computed(() => {
+  if (isServer) return 'HTTPONLY · TLS';
+  if (syncStatus.enabled) return 'VAULT · TLS';
+  return 'LOCAL · OFFLINE';
 });
 
 function formatDeviceTime(ts: number | null | undefined): string {
@@ -402,31 +434,65 @@ onMounted(() => {
 
 <template>
   <div class="page acc-page">
-    <!-- 1. Personal Pass Account Hero Card -->
-    <section class="acc-hero" :style="{ '--acc-color': heroAccent }" aria-label="个人账号概览">
-      <div class="acc-hero-slot" aria-hidden="true">
-        <span class="acc-slot-pill" />
+    <!-- 1. Unified Physical ID Pass Showcase + Pass Terminal Control Dock -->
+    <section class="acc-hero-stage" :style="{ '--acc-color': heroAccent }" aria-label="个人工牌与账号终端">
+      <div class="acc-pass-col">
+        <PersonalPassCard
+          :display-name="heroName"
+          :handle="heroHandle"
+          :owner-title="heroOwnerTitle"
+          :pass-number="heroPassNo"
+          :accent-color="heroAccent"
+          :status-tone="heroStatusTone"
+          :status-code="heroStatusCode"
+          :status-label="heroStatusLabel"
+          :channel-label="heroChannelLabel"
+          :protocol-label="heroProtocolLabel"
+        />
       </div>
-      <div class="acc-hero-main">
-        <div class="acc-id-block">
-          <div class="acc-avatar">
-            <span>{{ heroInitials }}</span>
-          </div>
-          <div class="acc-id-meta">
-            <div class="acc-name-row">
-              <h2 class="acc-name">{{ heroName }}</h2>
-              <span class="acc-pass-no">PASS · {{ heroPassNo }}</span>
-              <span class="acc-status-pill" :class="heroStatusTone">
-                <span class="acc-status-dot" />
-                {{ heroStatusLabel }}
-              </span>
+
+      <div class="acc-terminal">
+        <div class="acc-term-head">
+          <span class="acc-mono-tag">PASS TERMINAL // ACCESS CONTROL</span>
+          <span class="acc-term-serial">PASS · {{ heroPassNo }}</span>
+        </div>
+
+        <div class="acc-term-body">
+          <h3 class="acc-term-title">
+            {{ isSignedIn ? '个人工牌已接入云端同步' : '绑定个人云端工牌' }}
+          </h3>
+          <p class="acc-term-desc">
+            {{
+              isSignedIn
+                ? statusLine(syncStatus)
+                : '登录后即可使用同一张个人工牌在网页端、Windows 桌面端与 Android 手机端无缝同步日程与习惯。'
+            }}
+          </p>
+
+          <div class="acc-term-metrics">
+            <div class="acc-metric">
+              <span class="acc-metric-k">当前状态</span>
+              <span class="acc-metric-v" :class="`tone-${heroStatusTone}`">{{ heroStatusLabel }}</span>
             </div>
-            <p class="acc-handle">{{ heroHandle }}</p>
-            <p class="acc-sync-line">{{ statusLine(syncStatus) }}</p>
+            <div class="acc-metric">
+              <span class="acc-metric-k">同步通道</span>
+              <span class="acc-metric-v">{{ heroChannelLabel }}</span>
+            </div>
+          </div>
+
+          <div v-if="isServer && serverOrigin" class="acc-term-endpoint">
+            <span class="acc-metric-k">多端接入地址</span>
+            <div class="acc-ep-row">
+              <code class="acc-code-pill">{{ serverOrigin }}</code>
+              <button type="button" class="acc-mini-btn" @click="copyEndpoint">
+                <FIcon :name="copiedEndpoint ? 'checkMark' : 'copy'" :size="11" />
+                <span>{{ copiedEndpoint ? '已复制' : '复制' }}</span>
+              </button>
+            </div>
           </div>
         </div>
 
-        <div class="acc-hero-acts">
+        <div class="acc-term-acts">
           <FButton
             v-if="isSignedIn"
             variant="accent"
@@ -566,7 +632,10 @@ onMounted(() => {
 
           <div class="acc-form-grid">
             <label class="acc-field">
-              <span>服务器地址</span>
+              <span class="acc-field-head">
+                <span class="acc-field-code">SERVER HOST</span>
+                <span>服务器地址</span>
+              </span>
               <FTextBox
                 v-model="accountServer"
                 type="url"
@@ -576,7 +645,10 @@ onMounted(() => {
               />
             </label>
             <label class="acc-field">
-              <span>个人账号</span>
+              <span class="acc-field-head">
+                <span class="acc-field-code">ACCOUNT ID</span>
+                <span>个人账号</span>
+              </span>
               <FTextBox
                 v-model="accountUser"
                 :disabled="locked"
@@ -585,7 +657,10 @@ onMounted(() => {
               />
             </label>
             <label class="acc-field">
-              <span>访问密码</span>
+              <span class="acc-field-head">
+                <span class="acc-field-code">PASSKEY</span>
+                <span>访问密码</span>
+              </span>
               <FTextBox
                 v-model="accountPassword"
                 type="password"
@@ -762,102 +837,81 @@ onMounted(() => {
 
 <style scoped>
 .acc-page {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
 
-/* ── Personal Mini-Pass Account Hero ── */
-.acc-hero {
-  position: relative;
-  border-radius: 18px;
+/* ── Unified Physical ID Pass Stage + Pass Terminal Dock ── */
+.acc-hero-stage {
+  display: grid;
+  grid-template-columns: minmax(290px, 326px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+  padding: 16px;
+  border-radius: 20px;
   border: 1px solid var(--card-stroke, rgba(0, 0, 0, 0.08));
   background:
-    radial-gradient(520px 200px at 0% 0%, color-mix(in srgb, var(--acc-color, #10a37f) 11%, transparent), transparent 68%),
-    var(--card-fill, #ffffff);
-  padding: 12px 18px 18px;
+    radial-gradient(460px 220px at 14% 28%, color-mix(in srgb, var(--acc-color, #10a37f) 9%, transparent), transparent 72%),
+    linear-gradient(var(--card-stroke, rgba(0, 0, 0, 0.035)) 1px, transparent 1px),
+    linear-gradient(90deg, var(--card-stroke, rgba(0, 0, 0, 0.035)) 1px, transparent 1px),
+    color-mix(in srgb, var(--card-fill, #ffffff) 92%, var(--subtle-fill-hover, #f3f2ee));
+  background-size: auto, 24px 24px, 24px 24px, auto;
+}
+
+@supports not (container-type: inline-size) {
+  @media (max-width: 780px) {
+    .acc-hero-stage {
+      grid-template-columns: 1fr;
+    }
+  }
+}
+
+@container (max-width: 680px) {
+  .acc-hero-stage {
+    grid-template-columns: 1fr;
+  }
+}
+
+.acc-pass-col {
+  width: 100%;
+  max-width: 340px;
+  margin: 0 auto;
+}
+
+.acc-terminal {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  overflow: hidden;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 1px solid var(--card-stroke, rgba(0, 0, 0, 0.08));
+  background: color-mix(in srgb, var(--card-fill, #ffffff) 94%, transparent);
 }
 
-.acc-hero-slot {
-  display: flex;
-  justify-content: center;
-}
-
-.acc-slot-pill {
-  width: 44px;
-  height: 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text-primary, #18181b) 10%, transparent);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
-}
-
-.acc-hero-main {
+.acc-term-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 14px;
-}
-
-.acc-id-block {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-width: 0;
-  flex: 1;
-}
-
-.acc-avatar {
-  flex: none;
-  width: 50px;
-  height: 50px;
-  border-radius: 15px;
-  background: linear-gradient(
-    145deg,
-    var(--acc-color, #10a37f) 0%,
-    color-mix(in srgb, var(--acc-color, #10a37f) 68%, #0ea5e9) 100%
-  );
-  color: #ffffff;
-  display: grid;
-  place-items: center;
-  font-family: var(--font-display, inherit);
-  font-size: 17px;
-  font-weight: 800;
-  letter-spacing: 0.02em;
-  box-shadow: 0 8px 20px color-mix(in srgb, var(--acc-color, #10a37f) 28%, transparent);
-}
-
-.acc-id-meta {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.acc-name-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--card-stroke, rgba(0, 0, 0, 0.1));
 }
 
-.acc-name {
-  margin: 0;
-  font-family: var(--font-display, inherit);
-  font-size: 17px;
+.acc-mono-tag {
+  font-family: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: 9.5px;
   font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--text-primary, var(--ws-ink));
+  letter-spacing: 0.08em;
+  color: var(--text-tertiary, var(--ws-ink-muted));
 }
 
-.acc-pass-no {
-  font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 10.5px;
-  font-weight: 600;
+.acc-term-serial {
+  font-family: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
   letter-spacing: 0.06em;
   padding: 2px 7px;
   border-radius: 6px;
@@ -865,70 +919,118 @@ onMounted(() => {
   color: var(--text-secondary, var(--ws-ink-secondary));
 }
 
-.acc-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--subtle-fill-hover, rgba(0, 0, 0, 0.05));
+.acc-term-body {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  flex: 1;
+}
+
+.acc-term-title {
+  margin: 0;
+  font-family: var(--font-display, inherit);
+  font-size: 16px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  color: var(--text-primary, var(--ws-ink));
+}
+
+.acc-term-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--text-secondary, var(--ws-ink-secondary));
 }
 
-.acc-status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
+.acc-term-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
-.acc-status-pill.ok {
-  background: rgba(16, 163, 127, 0.13);
-  color: #0d8c6d;
+.acc-metric {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--card-stroke, rgba(0, 0, 0, 0.07));
+  background: var(--subtle-fill-hover, rgba(0, 0, 0, 0.03));
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
 }
 
-.acc-status-pill.warn {
-  background: rgba(245, 158, 11, 0.16);
-  color: #b45309;
-}
-
-.acc-status-pill.err {
-  background: rgba(239, 68, 68, 0.14);
-  color: #dc2626;
-}
-
-:global(html[data-ws-theme='dark']) .acc-status-pill.ok {
-  color: #34d399;
-}
-
-:global(html[data-ws-theme='dark']) .acc-status-pill.warn {
-  color: #fbbf24;
-}
-
-:global(html[data-ws-theme='dark']) .acc-status-pill.err {
-  color: #f87171;
-}
-
-.acc-handle {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--text-secondary, var(--ws-ink-secondary));
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.acc-sync-line {
-  margin: 0;
-  font-size: 11.5px;
+.acc-metric-k {
+  font-size: 10.5px;
   color: var(--text-tertiary, var(--ws-ink-muted));
 }
 
-.acc-hero-acts {
+.acc-metric-v {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-primary, var(--ws-ink));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acc-metric-v.tone-ok { color: #0d8c6d; }
+.acc-metric-v.tone-warn { color: #b45309; }
+.acc-metric-v.tone-err { color: #dc2626; }
+
+.acc-term-endpoint {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.acc-ep-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.acc-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--card-stroke, rgba(0, 0, 0, 0.1));
+  background: transparent;
+  color: var(--text-secondary, var(--ws-ink-secondary));
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.acc-mini-btn:hover {
+  background: var(--subtle-fill-hover, rgba(0, 0, 0, 0.05));
+  color: var(--text-primary, var(--ws-ink));
+}
+
+.acc-term-acts {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--card-stroke, rgba(0, 0, 0, 0.06));
+}
+
+.acc-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.acc-field-code {
+  font-family: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: var(--text-tertiary, var(--ws-ink-muted));
 }
 
 /* ── Desktop Personal Cloud Account Quick Login Card ── */
@@ -976,10 +1078,6 @@ onMounted(() => {
   color: #0d8c6d;
 }
 
-:global(html[data-ws-theme='dark']) .acc-vault-pill {
-  color: #34d399;
-}
-
 .acc-form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -1014,6 +1112,7 @@ onMounted(() => {
   border-radius: 999px;
   border: 2px solid transparent;
   background: var(--swatch);
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.38);
   cursor: pointer;
   transition: transform 140ms ease, box-shadow 140ms ease;
 }
@@ -1134,5 +1233,22 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+</style>
+
+<style>
+html[data-ws-theme='dark'] .acc-metric-v.tone-ok,
+html[data-theme='dark'] .acc-metric-v.tone-ok,
+html[data-ws-theme='dark'] .acc-vault-pill,
+html[data-theme='dark'] .acc-vault-pill {
+  color: #34d399;
+}
+html[data-ws-theme='dark'] .acc-metric-v.tone-warn,
+html[data-theme='dark'] .acc-metric-v.tone-warn {
+  color: #fbbf24;
+}
+html[data-ws-theme='dark'] .acc-metric-v.tone-err,
+html[data-theme='dark'] .acc-metric-v.tone-err {
+  color: #f87171;
 }
 </style>

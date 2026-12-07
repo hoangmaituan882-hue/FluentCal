@@ -97,9 +97,17 @@ function applyWorkspaceTheme(theme: 'light' | 'dark') {
   } else {
     delete document.documentElement.dataset.wsTheme;
   }
+  const cs = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+  if (cs) cs.content = theme;
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta) {
     meta.content = theme === 'dark' ? '#0D0E12' : isPhone.value ? '#FFFFFF' : '#EBEBEB';
+  }
+}
+
+function onStorageThemeSync(e: StorageEvent) {
+  if (e.key === WS_THEME_KEY && (e.newValue === 'light' || e.newValue === 'dark')) {
+    wsTheme.value = e.newValue;
   }
 }
 
@@ -767,6 +775,7 @@ onMounted(async () => {
   setGanttHandler(() => navigateTo('gantt'));
   setCountdownsHandler(() => navigateTo('countdowns'));
   window.addEventListener('keydown', onKey);
+  window.addEventListener('storage', onStorageThemeSync);
   window.addEventListener('dragend', endTaskDrag);
   window.addEventListener('drop', endTaskDrag);
 
@@ -790,6 +799,7 @@ onBeforeUnmount(() => {
   stopMobileSync?.();
   stopMobileListeners?.();
   window.removeEventListener('keydown', onKey);
+  window.removeEventListener('storage', onStorageThemeSync);
   window.removeEventListener('dragend', endTaskDrag);
   window.removeEventListener('drop', endTaskDrag);
   setEditorHandler(null);

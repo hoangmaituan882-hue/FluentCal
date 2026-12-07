@@ -3,7 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#EBEBEB" />
+    <script>
+      try {
+        var t = localStorage.getItem('fluentcal.workspace.theme');
+        var dark = t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches);
+        var cs = document.querySelector('meta[name="color-scheme"]');
+        if (cs && (t === 'dark' || t === 'light')) cs.content = t;
+        if (dark) {
+          document.documentElement.dataset.wsTheme = 'dark';
+          var tc = document.querySelector('meta[name="theme-color"]');
+          if (tc) tc.content = '#0D0E12';
+        }
+      } catch (e) {}
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="FluentCal" />

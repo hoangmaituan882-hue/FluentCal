@@ -6,6 +6,7 @@ import { isServer, isTauri } from '@/api';
 import { now } from '@/composables/now';
 import { syncNow, syncStatus, watchSync } from '@/composables/sync';
 import { conflictCount } from '@/composables/syncConflicts';
+import { serverState } from '@/serverApi';
 import { statusLine } from '@/lib/syncText';
 import { effectiveWorkspaceStatus } from '@/lib/taskMeta';
 import { deleteGroup, makeGroup, saveGroup, saveTask } from '@/lib/tasks';
@@ -329,11 +330,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onDrawerKey, true));
         @touchcancel="onDrawerTouchEnd"
       >
         <header class="wmd-head">
-          <div class="wmd-brand">
-            <GroupSquircle name="FC" color-key="gray" :size="24" />
-            <span class="wmd-brand-title">FluentCal</span>
-            <span v-if="isServer" class="wmd-badge">云端工作台</span>
-          </div>
+          <button
+            type="button"
+            class="wmd-brand wmd-pass-chip"
+            :style="{ '--wmd-pass-accent': serverState.account?.avatarColor || '#10A37F' }"
+            @click="openSettingsFromDrawer('sync')"
+          >
+            <span class="wmd-pass-sq" aria-hidden="true">
+              <span>{{ (serverState.account?.displayName || 'FC').slice(0, 2).toUpperCase() }}</span>
+              <span class="wmd-pass-led" :class="{ conflict: conflictCount > 0, online: conflictCount === 0 && (isServer || syncStatus.enabled) }" />
+            </span>
+            <span class="wmd-brand-title">{{ serverState.account?.displayName || 'FluentCal' }}</span>
+            <span class="wmd-badge wmd-serial">{{ serverState.account?.passNumber || 'FC-01' }}</span>
+          </button>
           <button type="button" class="wmd-close-btn" title="关闭导航" aria-label="关闭导航" @click="emit('close')">
             <FIcon name="close" :size="14" />
           </button>
@@ -619,6 +628,59 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onDrawerKey, true));
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.wmd-pass-chip {
+  border: 0;
+  background: transparent;
+  padding: 3px 6px 3px 2px;
+  border-radius: 10px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.wmd-pass-sq {
+  position: relative;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: linear-gradient(
+    140deg,
+    var(--wmd-pass-accent, #10a37f) 0%,
+    color-mix(in srgb, var(--wmd-pass-accent, #10a37f) 70%, #0a4f40) 100%
+  );
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 850;
+  display: inline-grid;
+  place-items: center;
+}
+
+.wmd-pass-led {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #9ca3af;
+  border: 1.5px solid var(--ws-sidebar-bg);
+}
+
+.wmd-pass-led.online {
+  background: #10a37f;
+}
+
+.wmd-pass-led.conflict {
+  background: #f59e0b;
+}
+
+.wmd-serial {
+  font-family: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  letter-spacing: 0.06em;
 }
 
 .wmd-brand-title {

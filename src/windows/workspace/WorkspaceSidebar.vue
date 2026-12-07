@@ -67,6 +67,15 @@ const brandTitle = computed(() => {
   return 'FluentCal';
 });
 
+const passSerial = computed(() => serverState.account?.passNumber || (syncStatus.enabled ? 'FC-01' : ''));
+const passAccent = computed(() => serverState.account?.avatarColor || '#10A37F');
+const passInitials = computed(() => {
+  const n = brandTitle.value.trim();
+  const parts = n.split(/[\s._@-]+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return n.slice(0, 2).toUpperCase() || 'FC';
+});
+
 const starredExpanded = ref(true);
 const groupsExpanded = ref(true);
 const expandedGroups = ref<Record<string, boolean>>({});
@@ -487,10 +496,19 @@ function onGroupDrop(groupId: string, e: DragEvent) {
     <div class="ws-sidebar-inner">
       <!-- Tegon Top Workspace Header -->
       <div class="sb-header">
-        <button type="button" class="sb-ws-btn" @click="openWorkspaceMenu">
-          <GroupSquircle :name="brandTitle.slice(0, 2).toUpperCase()" color-key="gray" :size="20" />
+        <button type="button" class="sb-ws-btn" :style="{ '--sb-pass-accent': passAccent }" @click="openWorkspaceMenu">
+          <span class="sb-pass-badge" aria-hidden="true">
+            <span>{{ passInitials }}</span>
+            <span
+              class="sb-pass-led"
+              :class="{
+                conflict: conflictCount > 0,
+                online: conflictCount === 0 && (isServer || syncStatus.enabled),
+              }"
+            />
+          </span>
           <span class="sb-brand-name">{{ brandTitle }}</span>
-          <span v-if="conflictCount > 0" class="sb-brand-conflict-dot" :title="`${conflictCount} 处同步冲突待处理`" />
+          <span v-if="passSerial" class="sb-pass-serial">{{ passSerial }}</span>
           <FIcon name="chevronDown" :size="9" class="sb-brand-chev" />
         </button>
 
@@ -876,12 +894,63 @@ function onGroupDrop(groupId: string, e: DragEvent) {
 
 .sb-brand-name {
   font-family: var(--font-display);
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13.5px;
+  font-weight: 720;
   letter-spacing: -0.02em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sb-pass-badge {
+  position: relative;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: linear-gradient(
+    140deg,
+    var(--sb-pass-accent, #10a37f) 0%,
+    color-mix(in srgb, var(--sb-pass-accent, #10a37f) 70%, #0a4f40) 100%
+  );
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 9.5px;
+  font-weight: 850;
+  display: inline-grid;
+  place-items: center;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--sb-pass-accent, #10a37f) 28%, transparent);
+}
+
+.sb-pass-led {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #9ca3af;
+  border: 1.5px solid var(--ws-sidebar-bg);
+}
+
+.sb-pass-led.online {
+  background: #10a37f;
+}
+
+.sb-pass-led.conflict {
+  background: #f59e0b;
+}
+
+.sb-pass-serial {
+  flex: none;
+  font-family: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--ws-hairline-strong);
+  color: var(--ws-ink-muted);
 }
 
 .sb-brand-chev {
@@ -1437,7 +1506,9 @@ function onGroupDrop(groupId: string, e: DragEvent) {
   border-radius: 50%;
   background: #f59e0b;
   flex: none;
-  animation: sb-conflict-blink 1.8s ease-in-out infinite;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: sb-conflict-blink 1.8s ease-in-out infinite;
+  }
 }
 
 @keyframes sb-conflict-blink {

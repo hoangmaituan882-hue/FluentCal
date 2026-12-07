@@ -1,6 +1,20 @@
 /* Folio Warm Light Mode & Obsidian Dark Mode tokens & motion primitives for Workspace window. */
 
+:root {
+  color-scheme: light dark;
+}
+
+:root:has(> head > meta[name='color-scheme'][content='dark']) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name='color-scheme'][content='light']) {
+  color-scheme: light;
+}
+
 html[data-window='workspace'] {
+  color-scheme: light;
+  accent-color: #10A37F;
   --ws-stage-bg: #EBEBEB;
   --ws-sidebar-bg: #EBEBEB;
   --ws-card-bg: #FFFFFF;
@@ -93,6 +107,8 @@ html[data-window='workspace'] {
 }
 
 html[data-window='workspace'][data-ws-theme='dark'] {
+  color-scheme: dark;
+  accent-color: #34D399;
   --ws-stage-bg: #0D0E12;
   --ws-sidebar-bg: #0D0E12;
   --ws-card-bg: #16171C;
