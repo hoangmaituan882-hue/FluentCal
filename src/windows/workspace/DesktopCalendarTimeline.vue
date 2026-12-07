@@ -304,14 +304,16 @@ const cachedOccurrences = computed(() => {
   const showDone = doc.settings.tasks.showCompleted;
   const allDay = new Map<ISODate, Occurrence[]>();
   const allDayList: Occurrence[] = [];
+  const multiTimedList: Occurrence[] = [];
   const timed = new Map<ISODate, Occurrence[]>();
 
   for (const t of shownTasks.value) {
     for (const o of occurrences(t, s, e)) {
       if (!showDone && o.done && t.id !== ui.revealTask) continue;
-      // Only tasks WITHOUT a time belong in the all-day strip; multi-day timed tasks render on each day's timeline!
+      // Tasks without a time go to the continuous all-day strip; multi-day timed tasks also feed continuous spanning timeline blocks.
       const isAll = !o.task.time;
       if (isAll) allDayList.push(o);
+      else if (o.start < o.end) multiTimedList.push(o);
       let cur = o.start < s ? s : o.start;
       const last = o.end > e ? e : o.end;
       while (cur <= last) {
@@ -330,7 +332,7 @@ const cachedOccurrences = computed(() => {
   for (const arr of allDay.values()) {
     arr.sort((a, b) => Number(a.done) - Number(b.done) || a.task.order - b.task.order);
   }
-  return { allDay, allDayList, timed };
+  return { allDay, allDayList, multiTimedList, timed };
 });
 
 const allDayLayout = computed(() =>
@@ -522,6 +524,16 @@ interface DesktopRenderBlock {
   spotlight: SpotlightVisualState;
 }
 
+interface DesktopSpanTimedBlock extends DesktopRenderBlock {
+  date: ISODate;
+  endDate: ISODate;
+  colIdx: number;
+  span: number;
+  contLeft: boolean;
+  contRight: boolean;
+  segStart: ISODate;
+}
+
 const isClustered = computed(() => shouldClusterDesktop(hourHeight.value, colWidth.value));
 
 function pendingBlockColor(color?: string, groupId?: string): string {
@@ -542,6 +554,13 @@ const blocksByDate = computed(() => {
     d && d.key === '__draft__' && (d.kind === 'move' || d.kind === 'resize-top' || d.kind === 'resize-bottom'),
   );
   const pending = ui.pendingDraft && (!d || d.kind !== 'create') ? ui.pendingDraft : null;
+  const pendingStart = isDraftMoveOrResize && d ? d.startDate : pending?.date ?? '';
+  const pendingEnd = isDraftMoveOrResize && d
+    ? d.endDate
+    : pending
+      ? (pending.endDate && pending.endDate >= pending.date ? pending.endDate : pending.date)
+      : '';
+  const pendingIsSingleDay = Boolean(pendingStart && pendingStart === pendingEnd);
 
   for (const date of bufferDates.value) {
     const occList = cachedOccurrences.value.timed.get(date) ?? [];
@@ -549,6 +568,8 @@ const blocksByDate = computed(() => {
     const inputs: CompactEventInput[] = [];
 
     for (const occ of occList) {
+      // Multi-day same-time-slot events render continuously in spanningTimedBlocks instead of separate per-day cards.
+      if (occ.start < occ.end) continue;
       const key = occKey(occ);
       if (d && d.kind === 'move' && d.key === key && d.targetDate !== date) continue;
       occByKey.set(key, occ);
@@ -566,14 +587,11 @@ const blocksByDate = computed(() => {
       });
     }
 
-    const incomingMove = Boolean(d && d.kind === 'move' && d.targetDate === date && d.key !== '__draft__' && !occByKey.has(d.key));
-    const hasCreateDraft = Boolean(d && d.kind === 'create' && date >= d.startDate && date <= d.endDate);
-    const pendingEnd = pending ? (pending.endDate && pending.endDate >= pending.date ? pending.endDate : pending.date) : '';
-    const hasPendingHere = Boolean(
-      !hasCreateDraft &&
-        ((isDraftMoveOrResize && d && date >= d.startDate && date <= d.endDate) ||
-          (!isDraftMoveOrResize && pending && date >= pending.date && date <= pendingEnd)),
+    const incomingMove = Boolean(
+      d && d.kind === 'move' && d.startDate === d.endDate && d.targetDate === date && d.key !== '__draft__' && !occByKey.has(d.key),
     );
+    const hasCreateDraft = Boolean(d && d.kind === 'create' && d.startDate === d.endDate && d.startDate === date);
+    const hasPendingHere = Boolean(!hasCreateDraft && pendingIsSingleDay && pendingStart === date);
 
     if (incomingMove && d) {
       inputs.push({
@@ -760,6 +778,203 @@ const blocksByDate = computed(() => {
   }
   return out;
 });
+
+const spanningTimedBlocks = computed<DesktopSpanTimedBlock[]>(() => {
+  const dates = bufferDates.value;
+  if (!dates.length) return [];
+  const first = dates[0];
+  const last = dates[dates.length - 1];
+  const idxOf = new Map<ISODate, number>();
+  for (let i = 0; i < dates.length; i++) idxOf.set(dates[i], i);
+
+  const d = drag.value;
+  const clusterStyle: 'card' | 'capsule' = colWidth.value < 96 ? 'capsule' : 'card';
+  const out: DesktopSpanTimedBlock[] = [];
+  const seen = new Set<string>();
+
+  const pushSpan = (
+    date: ISODate,
+    endDate: ISODate,
+    item: Omit<DesktopSpanTimedBlock, 'date' | 'endDate' | 'colIdx' | 'span' | 'contLeft' | 'contRight' | 'segStart' | 'spanDaysCount' | 'isSpanHead'>,
+  ) => {
+    if (endDate < first || date > last) return;
+    const segStart = date < first ? first : date;
+    const segEnd = endDate > last ? last : endDate;
+    const colIdx = idxOf.get(segStart) ?? 0;
+    const endIdx = idxOf.get(segEnd) ?? colIdx;
+    const span = Math.max(1, endIdx - colIdx + 1);
+    out.push({
+      ...item,
+      date,
+      endDate,
+      colIdx,
+      span,
+      contLeft: date < first,
+      contRight: endDate > last,
+      segStart,
+      spanDaysCount: Math.max(1, diffDays(date, endDate) + 1),
+      isSpanHead: true,
+    });
+  };
+
+  for (const occ of cachedOccurrences.value.multiTimedList) {
+    const key = occKey(occ);
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const isOverride = Boolean(
+      d && d.key === key && (d.kind === 'move' || d.kind === 'resize-top' || d.kind === 'resize-bottom'),
+    );
+    const startDate = isOverride && d?.kind === 'move' ? d.startDate : occ.start;
+    const endDate = isOverride && d?.kind === 'move' ? d.endDate : occ.end;
+    const startMin = isOverride && d ? d.startMin : parseTimeMin(occ.task.time);
+    const endMin = Math.max(
+      startMin + MIN_DURATION,
+      isOverride && d ? d.endMin : Math.min(DAY_MINUTES, startMin + durationOf(occ.task)),
+    );
+    const isMoving = Boolean(isOverride && d?.kind === 'move');
+    const isResizing = Boolean(isOverride && (d?.kind === 'resize-top' || d?.kind === 'resize-bottom'));
+    const isSelected = Boolean(isOverride || selectedKey.value === key);
+
+    pushSpan(startDate, endDate, {
+      kind: 'single',
+      id: key,
+      title: occ.task.title,
+      startMin,
+      endMin,
+      col: 0,
+      colCount: 1,
+      color: accentHexOf(occ.task),
+      colors: [],
+      count: 1,
+      done: occ.done,
+      occ,
+      members: [occ],
+      clusterStyle,
+      isDraft: false,
+      isPendingDraft: false,
+      isSelected,
+      isMoving,
+      isResizing,
+      showDuration: isResizing,
+      spotlight: spotlightStateOf(occ.task),
+    });
+  }
+
+  // Active 2D cross-day create draft renders as ONE continuous spanning block across startDate..endDate
+  if (d && d.kind === 'create' && d.startDate < d.endDate) {
+    pushSpan(d.startDate, d.endDate, {
+      kind: 'single',
+      id: d.key,
+      title: d.title || '新建事项',
+      startMin: d.startMin,
+      endMin: Math.max(d.startMin + MIN_DURATION, d.endMin),
+      col: 0,
+      colCount: 1,
+      color: '#ee632c',
+      colors: [],
+      count: 1,
+      done: false,
+      occ: null,
+      members: [],
+      clusterStyle,
+      isDraft: true,
+      isPendingDraft: false,
+      isSelected: true,
+      isMoving: false,
+      isResizing: false,
+      showDuration: true,
+      spotlight: 'normal',
+    });
+  } else {
+    const isDraftMoveOrResize = Boolean(
+      d && d.key === '__draft__' && (d.kind === 'move' || d.kind === 'resize-top' || d.kind === 'resize-bottom'),
+    );
+    const pending = ui.pendingDraft && (!d || d.kind !== 'create') ? ui.pendingDraft : null;
+    const pStart = isDraftMoveOrResize && d ? d.startDate : pending?.date ?? '';
+    const pEnd = isDraftMoveOrResize && d
+      ? d.endDate
+      : pending?.endDate && pending.endDate >= pending.date
+        ? pending.endDate
+        : pStart;
+    if (pStart && pEnd && pStart < pEnd) {
+      const s = isDraftMoveOrResize && d ? d.startMin : pending!.startMin;
+      const e = Math.max(s + MIN_DURATION, isDraftMoveOrResize && d ? d.endMin : pending!.endMin);
+      pushSpan(pStart, pEnd, {
+        kind: 'single',
+        id: '__draft__',
+        title: pending?.title || d?.title || '新建事项',
+        startMin: s,
+        endMin: e,
+        col: 0,
+        colCount: 1,
+        color: pendingBlockColor(pending?.color, pending?.groupId),
+        colors: [],
+        count: 1,
+        done: false,
+        occ: null,
+        members: [],
+        clusterStyle,
+        isDraft: true,
+        isPendingDraft: true,
+        isSelected: true,
+        isMoving: Boolean(isDraftMoveOrResize && d?.kind === 'move'),
+        isResizing: Boolean(isDraftMoveOrResize && (d?.kind === 'resize-top' || d?.kind === 'resize-bottom')),
+        showDuration: true,
+        spotlight: 'normal',
+      });
+    }
+  }
+
+  // Paint longer spans & longer durations behind shorter ones; drafts/active blocks paint on top.
+  out.sort((a, b) => {
+    const aActive = Number(a.isDraft || a.isMoving || a.isResizing);
+    const bActive = Number(b.isDraft || b.isMoving || b.isResizing);
+    if (aActive !== bActive) return aActive - bActive;
+    if (a.spanDaysCount !== b.spanDaysCount) return b.spanDaysCount - a.spanDaysCount;
+    const aDur = a.endMin - a.startMin;
+    const bDur = b.endMin - b.startMin;
+    if (aDur !== bDur) return bDur - aDur;
+    return a.startMin - b.startMin || a.id.localeCompare(b.id);
+  });
+
+  return out;
+});
+
+function spanBlockStyle(b: DesktopSpanTimedBlock): Record<string, string> {
+  const h = hourHeight.value;
+  const cw = colWidth.value;
+  const topPx = (b.startMin / 60) * h + 1.5;
+  const heightPx = blockPxHeight(b);
+  const padL = b.contLeft ? 0 : 2;
+  const padR = b.contRight ? 0 : 2;
+  const leftPx = b.colIdx * cw + padL;
+  const widthPx = Math.max(24, b.span * cw - padL - padR);
+  // Keep title & time cleanly pinned inside the viewport left edge when spanning block begins off-screen left
+  const visibleLeft = (b.colIdx - BUFFER_BEFORE) * cw + panOffsetPx.value;
+  const clipLeft = visibleLeft < 0 ? Math.min(-visibleLeft, Math.max(0, widthPx - 110)) : 0;
+  return {
+    top: `${topPx.toFixed(1)}px`,
+    height: `${heightPx.toFixed(1)}px`,
+    left: `${leftPx.toFixed(2)}px`,
+    width: `${widthPx.toFixed(2)}px`,
+    paddingLeft: `${(clipLeft + 10).toFixed(1)}px`,
+    '--ev-bar': b.color,
+    '--ev-accent': b.color,
+  };
+}
+
+function showSpanDuration(b: DesktopSpanTimedBlock): boolean {
+  const totalW = b.span * colWidth.value;
+  if (totalW < 128) return false;
+  return blockPxHeight(b) >= 26 && (b.endMin - b.startMin >= 30 || b.showDuration);
+}
+
+function showSpanTime(b: DesktopSpanTimedBlock): boolean {
+  const totalW = b.span * colWidth.value;
+  if (totalW < 82) return false;
+  return blockPxHeight(b) >= 40;
+}
 
 function blockPxHeight(b: DesktopRenderBlock): number {
   const minH = b.kind === 'cluster' && b.clusterStyle === 'capsule' ? 28 : 20;
@@ -1771,6 +1986,19 @@ function onBlockPointerDown(date: ISODate, b: DesktopRenderBlock, e: PointerEven
   const origStartMin = b.startMin;
   const origEndMin = b.endMin;
   const dur = Math.max(MIN_DURATION, origEndMin - origStartMin);
+  const origStartDate = b.isPendingDraft && ui.pendingDraft
+    ? ui.pendingDraft.date
+    : occ
+      ? occ.start
+      : date;
+  const origEndDate = b.isPendingDraft && ui.pendingDraft
+    ? (ui.pendingDraft.endDate && ui.pendingDraft.endDate >= ui.pendingDraft.date ? ui.pendingDraft.endDate : ui.pendingDraft.date)
+    : occ
+      ? occ.end
+      : date;
+  const spanDays = Math.max(0, diffDays(origStartDate, origEndDate));
+  const grabDate = dateAtClientX(e.clientX, origStartDate);
+  const grabDayOffset = diffDays(origStartDate, grabDate);
   const startX = e.clientX;
   const startY = e.clientY;
   const pointerId = e.pointerId;
@@ -1786,17 +2014,15 @@ function onBlockPointerDown(date: ISODate, b: DesktopRenderBlock, e: PointerEven
     const rect = sc.getBoundingClientRect();
     const rawMin = ((sc.scrollTop + (lastClientY - rect.top) - 14 - grabOffsetY - 1.5) / hourHeight.value) * 60;
     const s = clampMinutes(snapMinutes(rawMin), 0, DAY_MINUTES - dur);
-    const targetDate = allowCrossDay ? dateAtClientX(lastClientX, date) : date;
-    const spanOffset = b.isPendingDraft && ui.pendingDraft?.endDate
-      ? Math.max(0, diffDays(ui.pendingDraft.date, ui.pendingDraft.endDate))
-      : 0;
-    const targetEndDate = addDays(targetDate, spanOffset);
+    const curGrabDate = allowCrossDay ? dateAtClientX(lastClientX, grabDate) : grabDate;
+    const targetDate = allowCrossDay ? addDays(curGrabDate, -grabDayOffset) : origStartDate;
+    const targetEndDate = addDays(targetDate, spanDays);
     if (!drag.value) {
       pinnedRightId.value = b.id;
       drag.value = {
         kind: 'move',
         key: b.id,
-        origDate: date,
+        origDate: origStartDate,
         targetDate,
         startDate: targetDate,
         endDate: targetEndDate,
@@ -1848,11 +2074,13 @@ function onBlockPointerDown(date: ISODate, b: DesktopRenderBlock, e: PointerEven
   const onUp = (ev: PointerEvent) => {
     if (ev.pointerId !== pointerId) return;
     const finalStart = drag.value?.startMin ?? origStartMin;
-    const finalDate = drag.value?.targetDate ?? date;
-    const committed = started && (finalStart !== origStartMin || finalDate !== date);
+    const finalDate = drag.value?.startDate ?? origStartDate;
+    const finalEndDate = drag.value?.endDate ?? origEndDate;
+    const committed = started && (finalStart !== origStartMin || finalDate !== origStartDate);
     if (committed && b.isPendingDraft) {
       updatePendingDraftFromTimeline({
         date: finalDate,
+        endDate: finalEndDate > finalDate ? finalEndDate : undefined,
         startMin: finalStart,
         endMin: finalStart + dur,
       });
@@ -1860,16 +2088,13 @@ function onBlockPointerDown(date: ISODate, b: DesktopRenderBlock, e: PointerEven
     cleanup();
     if (committed && occ && !b.isPendingDraft) {
       const timeStr = formatMinToHHMM(finalStart);
-      if (allowCrossDay && finalDate !== date) {
-        const offsetFromOcc = diffDays(occ.start, date);
-        const newStart = addDays(finalDate, -offsetFromOcc);
-        const span = Math.max(0, diffDays(occ.task.start, occ.task.end));
+      if (allowCrossDay && finalDate !== origStartDate) {
         selectedKey.value = `${occ.task.id}@${finalDate}`;
         pinnedRightId.value = selectedKey.value;
         void saveTask({
           ...occ.task,
-          start: newStart,
-          end: addDays(newStart, span),
+          start: finalDate,
+          end: finalEndDate,
           time: timeStr,
           duration: dur,
         });
@@ -1923,14 +2148,18 @@ function onResizePointerDown(date: ISODate, b: DesktopRenderBlock, edge: 'top' |
     const pillMin = edge === 'bottom' ? end : s;
 
     if (!drag.value) {
-      const pStart = b.isPendingDraft && ui.pendingDraft ? ui.pendingDraft.date : date;
-      const pEnd = b.isPendingDraft && ui.pendingDraft?.endDate ? ui.pendingDraft.endDate : date;
+      const pStart = b.isPendingDraft && ui.pendingDraft ? ui.pendingDraft.date : occ ? occ.start : date;
+      const pEnd = b.isPendingDraft && ui.pendingDraft?.endDate
+        ? ui.pendingDraft.endDate
+        : occ
+          ? occ.end
+          : date;
       pinnedRightId.value = b.id;
       drag.value = {
         kind: edge === 'top' ? 'resize-top' : 'resize-bottom',
         key: b.id,
-        origDate: date,
-        targetDate: date,
+        origDate: pStart,
+        targetDate: pStart,
         startDate: pStart,
         endDate: pEnd,
         title: occ ? occ.task.title : b.title,
@@ -1977,9 +2206,16 @@ function onResizePointerDown(date: ISODate, b: DesktopRenderBlock, edge: 'top' |
     if (ev.pointerId !== pointerId) return;
     const s = drag.value?.startMin ?? origStartMin;
     const end = drag.value?.endMin ?? origEndMin;
+    const pStart = drag.value?.startDate ?? (b.isPendingDraft && ui.pendingDraft ? ui.pendingDraft.date : date);
+    const pEnd = drag.value?.endDate ?? (b.isPendingDraft && ui.pendingDraft?.endDate ? ui.pendingDraft.endDate : pStart);
     const committed = started && (s !== origStartMin || end !== origEndMin);
     if (committed && b.isPendingDraft) {
-      updatePendingDraftFromTimeline({ date, startMin: s, endMin: end });
+      updatePendingDraftFromTimeline({
+        date: pStart,
+        endDate: pEnd > pStart ? pEnd : undefined,
+        startMin: s,
+        endMin: end,
+      });
     }
     cleanup();
     if (committed && occ && !b.isPendingDraft) {
@@ -2541,7 +2777,8 @@ function onViewKeyDown(e: KeyboardEvent) {
   }
 
   if (!selectedKey.value) return;
-  for (const list of blocksByDate.value.values()) {
+  const allLists: DesktopRenderBlock[][] = [spanningTimedBlocks.value, ...blocksByDate.value.values()];
+  for (const list of allLists) {
     const hit = list.find((x) => x.id === selectedKey.value);
     if (!hit?.occ) continue;
     if (e.key === 'Enter') {
@@ -3272,6 +3509,68 @@ onBeforeUnmount(() => {
                     v-if="b.kind === 'single' && (!b.isDraft || b.isPendingDraft) && !isClustered && !storeState.readOnly"
                     class="resize-handle bottom"
                     @pointerdown.stop="onResizePointerDown(d, b, 'bottom', $event)"
+                  />
+                </div>
+              </div>
+
+              <!-- Continuous Multi-Day Same-Time-Slot Spanning Layer (GPU-locked with day columns) -->
+              <div v-if="spanningTimedBlocks.length" class="dt-span-events-layer">
+                <div
+                  v-for="sb in spanningTimedBlocks"
+                  :key="`span-${sb.id}`"
+                  class="md-event dt-event single dt-span-event"
+                  :class="{
+                    'cont-l': sb.contLeft,
+                    'cont-r': sb.contRight,
+                    selected: sb.isSelected,
+                    moving: sb.isMoving,
+                    resizing: sb.isResizing,
+                    draft: sb.isDraft,
+                    'pending-draft': sb.isPendingDraft,
+                    done: sb.done,
+                    dense: blockPxHeight(sb) < 34,
+                    'sf-dimmed': sb.spotlight === 'dimmed' && !sb.isMoving && !sb.isResizing && !sb.isDraft,
+                    'sf-dissolved': sb.spotlight === 'dissolved' && !sb.isMoving && !sb.isResizing && !sb.isDraft,
+                  }"
+                  :style="spanBlockStyle(sb)"
+                  @pointerdown="onBlockPointerDown(sb.date, sb, $event)"
+                  @dblclick.stop="onEditBlock(sb)"
+                  @contextmenu.prevent.stop="onMenuBlock(sb, $event)"
+                >
+                  <div
+                    v-if="(!sb.isDraft || sb.isPendingDraft) && !storeState.readOnly"
+                    class="resize-handle top"
+                    @pointerdown.stop="onResizePointerDown(sb.date, sb, 'top', $event)"
+                  />
+
+                  <div class="blk-top">
+                    <span class="blk-title" :class="titleClampClass(sb)">{{ sb.title }}</span>
+                    <span v-if="showSpanDuration(sb)" class="blk-dur">
+                      {{ formatDurationLabel(sb.endMin - sb.startMin) }}
+                    </span>
+                  </div>
+
+                  <div v-if="showSpanTime(sb)" class="blk-time">
+                    <span>{{ formatRangeLabel(sb.startMin, sb.endMin, false) }}</span>
+                    <span class="blk-span-tag"> · 共 {{ sb.spanDaysCount }} 天</span>
+                  </div>
+
+                  <button
+                    v-if="sb.occ && !sb.isDraft && !storeState.readOnly && blockPxHeight(sb) >= 28"
+                    type="button"
+                    class="ev-check"
+                    :class="{ checked: sb.done }"
+                    :title="sb.done ? '标记为未完成' : '标记为完成'"
+                    @pointerdown.stop
+                    @click.stop="onToggleDone(sb.occ)"
+                  >
+                    <FIcon :name="sb.done ? 'checkMark' : 'completed'" :size="10" />
+                  </button>
+
+                  <div
+                    v-if="(!sb.isDraft || sb.isPendingDraft) && !storeState.readOnly"
+                    class="resize-handle bottom"
+                    @pointerdown.stop="onResizePointerDown(sb.date, sb, 'bottom', $event)"
                   />
                 </div>
               </div>
@@ -4378,7 +4677,7 @@ onBeforeUnmount(() => {
   padding: 5px 8px 5px 10px;
   overflow: hidden;
   cursor: grab;
-  z-index: 10;
+  z-index: 12;
   transition:
     left 260ms cubic-bezier(0.22, 1, 0.36, 1),
     width 260ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -4389,6 +4688,33 @@ onBeforeUnmount(() => {
     box-shadow 160ms ease,
     opacity 200ms ease,
     filter 200ms ease;
+}
+
+.dt-span-events-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.dt-span-event {
+  pointer-events: auto;
+  z-index: 11;
+}
+
+.dt-span-event:hover {
+  z-index: 16;
+}
+
+.dt-span-event.cont-l {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: none;
+}
+
+.dt-span-event.cont-r {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: none;
 }
 
 /* Lockstep 60/120fps: disable layout property transitions while zooming, panning, or drag-creating! */
@@ -4402,11 +4728,12 @@ onBeforeUnmount(() => {
   border-color: transparent;
   color: var(--dt-active-ink);
   box-shadow: 0 4px 12px rgba(15, 14, 13, 0.18);
-  z-index: 16;
+  z-index: 17;
 }
 
 .dt-event.single.selected:not(.draft) .blk-time,
-.dt-event.single.selected:not(.draft) .blk-dur {
+.dt-event.single.selected:not(.draft) .blk-dur,
+.dt-event.single.selected:not(.draft) .blk-span-tag {
   color: var(--dt-active-muted);
 }
 
@@ -4493,10 +4820,12 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--ev-bar, #ee632c) 20%, var(--dt-surface));
   border: 1.5px solid var(--ev-bar, #ee632c);
   color: var(--dt-ink);
+  z-index: 26;
 }
 
 .dt-event.draft .blk-time,
-.dt-event.draft .blk-dur {
+.dt-event.draft .blk-dur,
+.dt-event.draft .blk-span-tag {
   color: color-mix(in srgb, var(--ev-bar, #ee632c) 68%, var(--dt-ink));
 }
 
@@ -4504,6 +4833,7 @@ onBeforeUnmount(() => {
   pointer-events: auto;
   cursor: grab;
   border-style: dashed;
+  z-index: 22;
 }
 
 .dt-event.done {
@@ -4519,9 +4849,13 @@ onBeforeUnmount(() => {
   border-radius: 4px;
 }
 
+.dt-span-event.draft:not(.pending-draft) {
+  pointer-events: none;
+}
+
 .blk-span-tag {
-  font-weight: 620;
-  color: var(--dt-coral);
+  font-weight: 600;
+  opacity: 0.9;
 }
 
 .blk-top {
