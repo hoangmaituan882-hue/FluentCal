@@ -14,7 +14,7 @@ export function newerVersion(next: string, current: string) {
 }
 export async function checkMobileUpdate(current: string, transport: Transport = http): Promise<MobileUpdate> {
   let r;
-  try { r = await transport({ url: "https://api.github.com/repos/Lianzy-Baimiao/FluentCal/releases/tags/android-latest", method: "GET",
+  try { r = await transport({ url: "https://api.github.com/repos/hoangmaituan882-hue/FluentCal/releases/tags/android-latest", method: "GET",
     headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "Cache-Control": "no-cache" } }); }
   catch { throw new Error("无法连接 GitHub，请检查网络后重试"); }
   if (r.status === 404) throw new Error("GitHub 移动端发布暂不可用，请稍后重试");
@@ -26,7 +26,7 @@ export async function checkMobileUpdate(current: string, transport: Transport = 
   if (!version || release.tag_name !== "android-latest" || release.draft || release.prerelease || !Array.isArray(release.assets))
     throw new Error("移动端发布信息不完整，请打开 GitHub 发布页查看");
   const asset = release.assets.find((a: any) => a.name === `FluentCal-Android-${version}.apk` && a.state === "uploaded");
-  const expected = `https://github.com/Lianzy-Baimiao/FluentCal/releases/download/android-latest/FluentCal-Android-${version}.apk`;
+  const expected = `https://github.com/hoangmaituan882-hue/FluentCal/releases/download/android-latest/FluentCal-Android-${version}.apk`;
   if (!asset || asset.browser_download_url !== expected || !Number.isSafeInteger(asset.size) || asset.size <= 0)
     throw new Error("移动端安装包尚未就绪，请稍后重试");
   return { version, available: newerVersion(version, current), url: MOBILE_RELEASE, size: asset.size,

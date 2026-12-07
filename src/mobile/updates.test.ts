@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { checkMobileUpdate, newerVersion } from "./updates";
 const release = { name: "FluentCal Android v0.3.0", tag_name: "android-latest", draft: false, prerelease: false, body: "扫码配对",
   assets: [{ name: "FluentCal-Android-0.3.0.apk", state: "uploaded", size: 123456,
-    browser_download_url: "https://github.com/Lianzy-Baimiao/FluentCal/releases/download/android-latest/FluentCal-Android-0.3.0.apk" }] };
+    browser_download_url: "https://github.com/hoangmaituan882-hue/FluentCal/releases/download/android-latest/FluentCal-Android-0.3.0.apk" }] };
 const response = (body: unknown, status = 200) => async () => ({ status, headers: {}, text: JSON.stringify(body) });
 it("compares numeric version components without lexical errors or downgrades", () => {
   expect(newerVersion("0.10.0", "0.9.9")).toBe(true);
