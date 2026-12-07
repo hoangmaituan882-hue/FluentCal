@@ -2,9 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { FIcon, showMenu, type MenuItem } from '@/fluent';
 import type { ISODate } from '@/types';
+import { parts, weekday, WEEKDAY_SHORT } from '@/lib/date';
 import {
+  buildHabitDayStrip,
+  computeAllHabitsStreak,
   evaluateHabitWindow,
   formatClockHHMM,
+  getHabitIcon,
+  HABIT_TIME_META,
   isHabitTask,
   resolveHabit,
   stepCountHabit,
@@ -17,7 +22,8 @@ import { saveTask } from '@/lib/tasks';
 import { now } from '@/composables/now';
 import { doc, taskList } from '@/stores/doc';
 import { notify } from '../desk/state';
-import HabitEmblem from './HabitEmblem.vue';
+import HabitPieDial from './HabitPieDial.vue';
+import HabitStreakFlame from './HabitStreakFlame.vue';
 import NumberPop from './NumberPop.vue';
 
 const props = withDefaults(
@@ -35,18 +41,34 @@ const emit = defineEmits<{
 }>();
 
 const weekStart = computed<0 | 1>(() => doc.settings.calendar.weekStart);
+const activeDate = ref<ISODate>(props.date);
 const expandedAll = ref(false);
-const collapsedDone = ref(false);
-const pulsingId = ref<string | null>(null);
-let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+const hoveredHabitId = ref<string | null>(null);
+const statusAnnouncement = ref('');
 
-// Live minute clock for fixed time-window habits right inside Today Focus
+watch(
+  () => props.date,
+  (next) => {
+    activeDate.value = next;
+  },
+);
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+// Live minute clock for fixed time-window habits
 function readNowMin(): number {
   const d = new Date();
   return d.getHours() * 60 + d.getMinutes();
 }
 const nowMin = ref<number>(readNowMin());
 let clockTimer: ReturnType<typeof setInterval> | null = null;
+let climaxTimer: ReturnType<typeof setTimeout> | null = null;
 
 onMounted(() => {
   clockTimer = setInterval(() => {
@@ -56,40 +78,31 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer);
-  if (pulseTimer) clearTimeout(pulseTimer);
+  if (climaxTimer) clearTimeout(climaxTimer);
 });
 
-const habits = computed<ResolvedHabit[]>(() =>
+const rawHabitTasks = computed(() =>
   taskList.value
     .filter(isHabitTask)
     .filter((t) => !t.habit.archived)
-    .map((t) => resolveHabit(t, props.date, now.value, weekStart.value))
-    .sort((a, b) => a.task.order - b.task.order || a.task.createdAt - b.task.createdAt),
+    .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt),
 );
 
-const isToday = computed(() => props.date === now.value);
+const habits = computed<ResolvedHabit[]>(() =>
+  rawHabitTasks.value.map((t) => resolveHabit(t, activeDate.value, now.value, weekStart.value)),
+);
 
-// Evaluate live window telemetry per habit (only for habits with fixed windows)
+const isViewingToday = computed(() => activeDate.value === now.value);
+
 const windowMap = computed(() => {
   const map = new Map<string, ReturnType<typeof evaluateHabitWindow>>();
+  if (!isViewingToday.value) return map;
   for (const h of habits.value) {
     if (h.meta.windowStart) {
       map.set(h.task.id, evaluateHabitWindow(h.meta, h.day, nowMin.value, now.value));
     }
   }
   return map;
-});
-
-// Active fixed-window habit currently open right now (WWDC25 contextual priority dialogue)
-const activeWindowHabit = computed<ResolvedHabit | null>(() => {
-  if (!isToday.value) return null;
-  for (const h of habits.value) {
-    const win = windowMap.value.get(h.task.id);
-    if (win && win.phase === 'active' && h.day.state !== 'done' && h.day.state !== 'skip') {
-      return h;
-    }
-  }
-  return null;
 });
 
 const summary = computed(() => {
@@ -100,104 +113,196 @@ const summary = computed(() => {
     active++;
     if (h.day.state === 'done') done++;
   }
-  const pct = active > 0 ? Math.round((done / active) * 100) : 0;
   return {
     done,
     active,
-    remain: Math.max(0, active - done),
-    pct,
-    allDone: active > 0 && done === active,
+    allDone: active > 0 && done >= active,
   };
 });
 
-// Reset collapsedDone if user unchecks a habit or changes date
+// 280ms Climax Choreography: let final pie slice fill first, then morph circle + ignite flame + roll streak + swap title.
+const settledAllDone = ref(summary.value.allDone);
+
 watch(
-  () => [summary.value.allDone, props.date] as const,
-  ([allDone]) => {
-    if (!allDone) collapsedDone.value = false;
+  () => [summary.value.allDone, activeDate.value] as const,
+  ([allDone, date], prev) => {
+    if (climaxTimer) {
+      clearTimeout(climaxTimer);
+      climaxTimer = null;
+    }
+    const dateChanged = prev && prev[1] !== date;
+    if (!allDone) {
+      // Unchecking reverses immediately (0ms delay)
+      settledAllDone.value = false;
+      return;
+    }
+    if (dateChanged || prefersReducedMotion()) {
+      settledAllDone.value = true;
+      return;
+    }
+    climaxTimer = setTimeout(() => {
+      settledAllDone.value = true;
+      climaxTimer = null;
+    }, 280);
+  },
+  { immediate: true },
+);
+
+const weekStrip = computed(() =>
+  buildHabitDayStrip(rawHabitTasks.value, activeDate.value, now.value, weekStart.value, 'week'),
+);
+
+const streakInfo = computed(() => computeAllHabitsStreak(rawHabitTasks.value, now.value));
+
+const streakIgnited = computed(() =>
+  isViewingToday.value ? settledAllDone.value : streakInfo.value.todayAllDone,
+);
+
+const displayStreak = computed(() => {
+  if (isViewingToday.value && streakInfo.value.todayAllDone && !settledAllDone.value) {
+    // Hold pre-today streak during the 280ms climax pause, then roll +1 in unison with flame ignition
+    return streakInfo.value.beforeToday;
+  }
+  return streakInfo.value.streak;
+});
+
+const doneNumDir = ref<'up' | 'down'>('up');
+watch(
+  () => summary.value.done,
+  (next, prev) => {
+    doneNumDir.value = next >= prev ? 'up' : 'down';
   },
 );
 
-// WWDC25 Height Discipline: show max 4 tiles on phone / 6 on desktop before expanding,
-// prioritizing active time-window & incomplete habits when truncated so actionable items stay front-and-center.
-const maxCollapsedCount = computed(() => (props.compact ? 4 : 6));
+const headerTitle = computed(() => {
+  if (settledAllDone.value) return '全部达成';
+  if (isViewingToday.value) return '今日习惯';
+  const [, m, d] = parts(activeDate.value);
+  return `${m}月${d}日`;
+});
 
-const orderedForSnippet = computed<ResolvedHabit[]>(() => {
-  const list = habits.value;
-  if (list.length <= maxCollapsedCount.value || expandedAll.value) return list;
-  // Prioritize: active time-window -> incomplete -> done/skip, preserving original relative order within each bucket
+const headerDateLabel = computed(() => {
+  const [, m, d] = parts(activeDate.value);
+  return `${m}月${d}日 周${WEEKDAY_SHORT[weekday(activeDate.value)]}`;
+});
+
+// Active vs Done split inside a single flat FLIP TransitionGroup (preserves DOM identity as rows glide across the divider)
+const incompleteHabits = computed<ResolvedHabit[]>(() => {
+  const list = habits.value.filter((h) => h.day.state !== 'done' && h.day.state !== 'skip');
+  if (!isViewingToday.value) return list;
   return [...list].sort((a, b) => {
-    const score = (h: ResolvedHabit) => {
-      if (activeWindowHabit.value?.task.id === h.task.id) return 0;
-      if (h.day.state === 'done' || h.day.state === 'skip') return 2;
-      return 1;
-    };
-    const d = score(a) - score(b);
-    return d !== 0 ? d : a.task.order - b.task.order || a.task.createdAt - b.task.createdAt;
+    const aLive = windowMap.value.get(a.task.id)?.phase === 'active' ? 0 : 1;
+    const bLive = windowMap.value.get(b.task.id)?.phase === 'active' ? 0 : 1;
+    if (aLive !== bLive) return aLive - bLive;
+    return a.task.order - b.task.order || a.task.createdAt - b.task.createdAt;
   });
 });
 
-const displayedHabits = computed(() =>
-  expandedAll.value
-    ? orderedForSnippet.value
-    : orderedForSnippet.value.slice(0, maxCollapsedCount.value),
+const doneHabits = computed<ResolvedHabit[]>(() =>
+  habits.value.filter((h) => h.day.state === 'done' || h.day.state === 'skip'),
 );
 
-const hiddenCount = computed(() =>
-  Math.max(0, habits.value.length - displayedHabits.value.length),
+const maxVisible = computed(() => (props.compact ? 5 : 6));
+const totalHidden = computed(() =>
+  expandedAll.value ? 0 : Math.max(0, habits.value.length - maxVisible.value),
 );
 
-// Glanceable WWDC25 Dialogue Headline
-const headlineText = computed(() => {
-  if (summary.value.allDone) {
-    return isToday.value ? '今日习惯全部达成' : '当日习惯全部达成';
+type FlowItem =
+  | { kind: 'habit'; key: string; habit: ResolvedHabit; isDone: boolean; isFocal: boolean }
+  | { kind: 'divider'; key: '__done_divider__'; count: number };
+
+const flowItems = computed<FlowItem[]>(() => {
+  const limit = expandedAll.value ? habits.value.length : maxVisible.value;
+  const inc = incompleteHabits.value.slice(0, limit);
+  const rem = Math.max(0, limit - inc.length);
+  const doneSlice = doneHabits.value.slice(0, rem);
+
+  const items: FlowItem[] = [];
+  const hoveredIncomplete = hoveredHabitId.value
+    ? inc.some((h) => h.task.id === hoveredHabitId.value)
+    : false;
+
+  inc.forEach((h, idx) => {
+    const isFocal = hoveredIncomplete ? hoveredHabitId.value === h.task.id : idx === 0;
+    items.push({
+      kind: 'habit',
+      key: h.task.id,
+      habit: h,
+      isDone: false,
+      isFocal,
+    });
+  });
+
+  if (doneSlice.length > 0) {
+    items.push({
+      kind: 'divider',
+      key: '__done_divider__',
+      count: doneHabits.value.length,
+    });
+    for (const h of doneSlice) {
+      items.push({
+        kind: 'habit',
+        key: h.task.id,
+        habit: h,
+        isDone: true,
+        isFocal: false,
+      });
+    }
   }
-  if (activeWindowHabit.value) {
-    const win = windowMap.value.get(activeWindowHabit.value.task.id);
-    return `进行中 · ${activeWindowHabit.value.task.title}${win ? `（剩 ${win.primaryReadout}）` : ''}`;
-  }
-  return isToday.value
-    ? `今日习惯 · 还差 ${summary.value.remain} 项`
-    : `习惯补签 · ${summary.value.done}/${summary.value.active}`;
+
+  return items;
 });
 
-// Ring SVG geometry for glanceable top-left emblem
-const RING_R = 13;
-const RING_C = 2 * Math.PI * RING_R;
-const ringOffset = computed(() => RING_C * (1 - summary.value.pct / 100));
-
-function tileSubtitle(h: ResolvedHabit): string {
-  if (h.day.state === 'skip') return '已标请假';
-  const win = isToday.value ? windowMap.value.get(h.task.id) : undefined;
+function rowSubtitle(h: ResolvedHabit): string {
+  if (h.day.state === 'skip') return '已请假';
+  const win = isViewingToday.value ? windowMap.value.get(h.task.id) : undefined;
   if (win) {
-    if (win.phase === 'active') return `窗口剩 ${win.primaryReadout}`;
-    if (win.phase === 'done') {
-      if (win.doneTime) return `准时 ${win.doneTime}`;
-      return h.meta.kind === 'quit' ? `稳住 ${h.currentStreak} 天` : '窗内已达成';
+    if (win.phase === 'active') return `剩 ${win.primaryReadout}`;
+    if (win.phase === 'done' && win.doneTime) return win.doneTime;
+    if (win.phase === 'upcoming') return `${h.meta.windowStart}`;
+  }
+  if (h.meta.kind === 'count') {
+    const unit = h.meta.unit?.trim() ? ` ${h.meta.unit.trim()}` : '';
+    if (h.day.value > 0 && h.day.state !== 'done') {
+      return `${h.day.value}/${h.meta.target}${unit}`;
     }
-    if (win.phase === 'upcoming') return `距开始 ${win.primaryReadout}`;
+    return `${h.meta.target}${unit}`;
   }
   if (h.meta.kind === 'quit') {
     return h.day.state === 'relapse' ? '当日破戒' : `稳住 ${h.currentStreak} 天`;
   }
-  if (h.meta.kind === 'count') {
-    return `${h.day.value}/${h.meta.target}${h.meta.unit ? ` ${h.meta.unit}` : ''}`;
-  }
-  if (h.day.state === 'done') {
-    const times = h.meta.logTimes?.[props.date];
-    const last = times?.length ? times[times.length - 1] : '';
-    return last ? `完成于 ${last}` : '今日已完成';
-  }
-  return h.currentStreak > 0 ? `已连续 ${h.currentStreak} 天` : '轻点打卡';
+  return HABIT_TIME_META[h.meta.timeOfDay]?.label ?? '全天';
 }
 
-function triggerPulse(taskId: string) {
-  if (pulseTimer) clearTimeout(pulseTimer);
-  pulsingId.value = taskId;
-  pulseTimer = setTimeout(() => {
-    pulsingId.value = null;
-    pulseTimer = null;
-  }, 360);
+function selectStripDay(iso: ISODate, isFuture: boolean) {
+  if (isFuture) return;
+  activeDate.value = iso;
+}
+
+const COUNT_RING_R = 10.2;
+const COUNT_RING_C = 2 * Math.PI * COUNT_RING_R;
+
+function countRingOffset(ratio: number): number {
+  return COUNT_RING_C * (1 - Math.max(0, Math.min(1, ratio)));
+}
+
+async function onQuickTap(h: ResolvedHabit) {
+  if (activeDate.value > now.value) return;
+  const clock = activeDate.value === now.value ? formatClockHHMM() : undefined;
+  let next = h.meta;
+  if (h.meta.kind === 'check') {
+    next = toggleCheckHabit(h.meta, activeDate.value, clock);
+  } else if (h.meta.kind === 'count') {
+    if (h.day.state === 'done') {
+      // Reversible toggle when clicking a completed count habit inside Done section
+      next = stepCountHabit(h.meta, activeDate.value, -(h.meta.step ?? 1));
+    } else {
+      next = stepCountHabit(h.meta, activeDate.value, undefined, clock);
+    }
+  } else {
+    next = toggleQuitRelapse(h.meta, activeDate.value);
+  }
+  await saveTask({ ...h.task, habitOnly: true, habit: next });
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
     try {
       navigator.vibrate(8);
@@ -205,37 +310,22 @@ function triggerPulse(taskId: string) {
       /* ignore unsupported */
     }
   }
+  const nowDone = h.day.state !== 'done';
+  statusAnnouncement.value = `${h.task.title} ${nowDone ? '已完成' : '已取消完成'}`;
 }
 
-async function onQuickTap(h: ResolvedHabit) {
-  if (props.date > now.value) return;
-  const clock = props.date === now.value ? formatClockHHMM() : undefined;
-  let next = h.meta;
-  if (h.meta.kind === 'check') {
-    next = toggleCheckHabit(h.meta, props.date, clock);
-  } else if (h.meta.kind === 'count') {
-    next = stepCountHabit(h.meta, props.date, undefined, clock);
-  } else {
-    next = toggleQuitRelapse(h.meta, props.date);
-  }
+async function onCountDecrement(h: ResolvedHabit) {
+  if (activeDate.value > now.value || h.day.value <= 0) return;
+  const next = stepCountHabit(h.meta, activeDate.value, -(h.meta.step ?? 1));
   await saveTask({ ...h.task, habitOnly: true, habit: next });
-  triggerPulse(h.task.id);
-}
-
-async function onCountDelta(h: ResolvedHabit, delta: number) {
-  if (props.date > now.value) return;
-  const clock = props.date === now.value && delta > 0 ? formatClockHHMM() : undefined;
-  const next = stepCountHabit(h.meta, props.date, delta, clock);
-  await saveTask({ ...h.task, habitOnly: true, habit: next });
-  if (delta > 0) triggerPulse(h.task.id);
 }
 
 async function onQuickSkip(h: ResolvedHabit) {
-  if (props.date > now.value) return;
-  const next = toggleSkipHabit(h.meta, props.date);
+  if (activeDate.value > now.value) return;
+  const next = toggleSkipHabit(h.meta, activeDate.value);
   await saveTask({ ...h.task, habitOnly: true, habit: next });
   notify(
-    next.logs?.[props.date] === 'skip'
+    next.logs?.[activeDate.value] === 'skip'
       ? `「${h.task.title}」已标请假`
       : `已取消「${h.task.title}」请假`,
     true,
@@ -243,7 +333,7 @@ async function onQuickSkip(h: ResolvedHabit) {
 }
 
 function openStripMenu(h: ResolvedHabit, e: MouseEvent) {
-  if (props.date > now.value) return;
+  if (activeDate.value > now.value) return;
   const primaryLabel =
     h.meta.kind === 'check'
       ? h.day.state === 'done'
@@ -258,21 +348,31 @@ function openStripMenu(h: ResolvedHabit, e: MouseEvent) {
   const items: MenuItem[] = [
     {
       label: primaryLabel,
-      icon: 'check',
+      icon: 'completed',
       action: () => void onQuickTap(h),
     },
+    ...(h.meta.kind === 'count' && h.day.value > 0
+      ? [
+          {
+            label: `减少 -${h.meta.step ?? 1}${h.meta.unit || ''}`,
+            icon: 'undo' as const,
+            action: () => void onCountDecrement(h),
+          },
+        ]
+      : []),
     {
-      label: h.day.state === 'skip' ? '取消请假跳过' : '今日请假跳过',
-      icon: 'moon',
+      label: h.day.state === 'skip' ? '取消当日请假' : '标记当日请假',
+      icon: 'calendar',
       action: () => void onQuickSkip(h),
     },
     { separator: true },
     {
-      label: '打开每日习惯…',
-      icon: 'flame',
+      label: '打开每日习惯管理',
+      icon: 'chevronRight',
       action: () => emit('openHabits'),
     },
   ];
+
   void showMenu(items, { x: e.clientX, y: e.clientY });
 }
 </script>
@@ -280,776 +380,705 @@ function openStripMenu(h: ResolvedHabit, e: MouseEvent) {
 <template>
   <section
     v-if="habits.length"
-    class="ths-wrap ths-snippet"
-    :class="{ compact, 'all-done': summary.allDone, collapsed: collapsedDone }"
-    aria-label="每日习惯交互式摘要卡片"
+    class="ths-card"
+    :class="{ compact, 'all-done': settledAllDone }"
+    aria-label="今日习惯"
   >
-    <!-- WWDC25 Snippet Header: Glanceable Progress Ring + Contextual Dialogue + Deep Link -->
+    <p class="ths-sr-only" role="status">{{ statusAnnouncement }}</p>
+
+    <!-- Header: Dual-Axis Glanceability (State & Live Ratio Left | Ignitable Streak Right) -->
     <header class="ths-head">
-      <div class="ths-head-left">
-        <div class="ths-ring-badge" :class="{ full: summary.allDone }" aria-hidden="true">
-          <svg class="ths-ring-svg" viewBox="0 0 32 32">
-            <circle class="ths-ring-track" cx="16" cy="16" :r="RING_R" />
-            <circle
-              class="ths-ring-fill"
-              cx="16"
-              cy="16"
-              :r="RING_R"
-              :stroke-dasharray="RING_C"
-              :stroke-dashoffset="ringOffset"
-            />
-          </svg>
-          <FIcon v-if="summary.allDone" name="check" :size="12" class="ths-ring-check" />
-          <span v-else class="ths-ring-num tabular">
-            <NumberPop :value="summary.done" />
+      <button type="button" class="ths-head-left" @click="emit('openHabits')">
+        <div class="ths-title-slot">
+          <Transition name="ths-title-swap" mode="out-in">
+            <h2 :key="headerTitle" class="ths-title">{{ headerTitle }}</h2>
+          </Transition>
+          <FIcon name="chevronRight" :size="12" class="ths-title-arrow" />
+        </div>
+        <div class="ths-meta tabular">
+          <span>{{ headerDateLabel }}</span>
+          <span class="ths-dot">·</span>
+          <span class="ths-ratio">
+            <NumberPop :value="summary.done" :direction="doneNumDir" /> / {{ summary.active }}
           </span>
         </div>
+      </button>
 
-        <div class="ths-head-copy">
-          <div class="ths-headline-row">
-            <Transition name="ths-swap" mode="out-in">
-              <strong :key="headlineText" class="ths-headline">{{ headlineText }}</strong>
-            </Transition>
-            <span class="ths-ratio-pill tabular" :class="{ full: summary.allDone }">
-              <template v-if="summary.allDone">100%</template>
-              <template v-else><NumberPop :value="summary.done" />/{{ summary.active }}</template>
-            </span>
-          </div>
-
-          <!-- Per-Habit Color-Coded Glanceable Spectrum Strip -->
-          <div class="ths-spectrum" aria-hidden="true">
-            <span
-              v-for="h in habits"
-              :key="h.task.id"
-              class="ths-spec-seg"
-              :class="{
-                done: h.day.state === 'done',
-                partial: h.day.state === 'partial',
-                skip: h.day.state === 'skip',
-                relapse: h.day.state === 'relapse',
-              }"
-              :style="{
-                '--seg-tint': h.day.state === 'relapse' ? '#f59e0b' : h.meta.color,
-              }"
-            />
-          </div>
-        </div>
-      </div>
-
-      <div class="ths-head-acts">
-        <button
-          v-if="summary.allDone"
-          type="button"
-          class="ths-fold-btn"
-          :aria-expanded="!collapsedDone"
-          @click="collapsedDone = !collapsedDone"
-        >
-          <span>{{ collapsedDone ? '展开' : '收起' }}</span>
-        </button>
-
-        <button type="button" class="ths-more" @click="emit('openHabits')">
-          <span>{{ compact ? '全部' : '全部习惯' }}</span>
-          <FIcon name="chevronRight" :size="11" />
-        </button>
-      </div>
+      <HabitStreakFlame
+        :streak="displayStreak"
+        :ignited="streakIgnited"
+        :compact="compact"
+      />
     </header>
 
-    <!-- Concentric 2-Column Interactive Action Tiles (Zero Horizontal Scroll Clipping) -->
-    <div class="ths-grid-acc" :class="{ open: !collapsedDone }">
-      <div class="ths-grid-acc-inner">
-        <div class="ths-grid">
-          <div
-            v-for="h in displayedHabits"
-            :key="h.task.id"
-            class="ths-tile"
-            :class="{
-              done: h.day.state === 'done',
-              relapse: h.day.state === 'relapse',
-              skip: h.day.state === 'skip',
-              'win-live': isToday && windowMap.get(h.task.id)?.phase === 'active' && h.day.state !== 'done',
-              pulsing: pulsingId === h.task.id,
-              disabled: date > now,
-            }"
-            :style="{ '--hb-tint': h.meta.color }"
-            role="button"
-            tabindex="0"
-            :aria-label="`${h.task.title}，${tileSubtitle(h)}`"
-            @click="onQuickTap(h)"
-            @keydown.enter.prevent="onQuickTap(h)"
-            @keydown.space.prevent="onQuickTap(h)"
-            @contextmenu.prevent="openStripMenu(h, $event)"
-          >
-            <HabitEmblem
-              :icon-key="h.meta.iconKey"
-              :color="h.meta.color"
-              :size="compact ? 26 : 30"
-              :radius="compact ? 8 : 9"
-            />
+    <!-- 7-Day Segmented Pie Strip (M T W T F S S) -->
+    <div class="ths-week" role="radiogroup" aria-label="本周习惯进度">
+      <button
+        v-for="d in weekStrip"
+        :key="d.iso"
+        type="button"
+        role="radio"
+        class="ths-day"
+        :class="{
+          active: d.iso === activeDate,
+          today: d.isToday,
+          future: d.isFuture,
+        }"
+        :aria-checked="d.iso === activeDate ? 'true' : 'false'"
+        :aria-label="`${d.iso}，已完成 ${d.doneCount} / ${d.activeCount}`"
+        :disabled="d.isFuture"
+        @click="selectStripDay(d.iso, d.isFuture)"
+      >
+        <span class="ths-day-wk">{{ d.wk }}</span>
+        <HabitPieDial
+          :done="d.doneCount"
+          :total="d.activeCount"
+          :size="compact ? 30 : 34"
+          :focused="d.iso === activeDate"
+          :is-future="d.isFuture"
+          :settled-all-done="d.iso === activeDate ? settledAllDone : d.allDone"
+        />
+      </button>
+    </div>
 
-            <div class="ths-copy">
-              <strong class="ths-name">{{ h.task.title }}</strong>
-              <span class="ths-sub tabular">{{ tileSubtitle(h) }}</span>
-            </div>
-
-            <!-- Actionable Control per Habit Kind -->
-            <div v-if="h.meta.kind === 'count' && !compact" class="ths-stepper" @click.stop>
-              <button
-                type="button"
-                class="ths-step-min"
-                :disabled="date > now || h.day.value <= 0"
-                aria-label="减少计数"
-                @click="onCountDelta(h, -(h.meta.step ?? 1))"
-              >
-                −
-              </button>
-              <button
-                type="button"
-                class="ths-step-add"
-                :class="{ met: h.day.state === 'done' }"
-                :disabled="date > now"
-                aria-label="增加计数"
-                @click="onCountDelta(h, h.meta.step ?? 1)"
-              >
-                <span class="tabular">+{{ h.meta.step ?? 1 }}</span>
-              </button>
-            </div>
-
-            <span v-else class="ths-check" :class="{ checked: h.day.state === 'done' }" aria-hidden="true">
-              <svg v-if="h.day.state === 'done'" class="ths-chk-svg" viewBox="0 0 14 14" fill="none">
-                <path
-                  class="ths-chk-path"
-                  d="M3 7.3 5.8 10 11 4.2"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-              <FIcon v-else-if="h.day.state === 'relapse'" name="warning" :size="11" />
-              <span v-else-if="h.meta.kind === 'count'" class="ths-plus">+</span>
-            </span>
-
-            <!-- Smooth Bottom Progress Track for Quantitative Habits -->
-            <span
-              v-if="h.meta.kind === 'count' && h.day.ratio > 0"
-              class="ths-micro-bar"
-              aria-hidden="true"
-            >
-              <span class="ths-micro-fill" :style="{ width: `${Math.round(h.day.ratio * 100)}%` }" />
-            </span>
-          </div>
+    <!-- Single-Column Breathable FLIP List (Active -> Done (N)) -->
+    <TransitionGroup name="ths-flow" tag="div" class="ths-list">
+      <template v-for="item in flowItems" :key="item.key">
+        <!-- Quiet Done (N) Divider -->
+        <div v-if="item.kind === 'divider'" class="ths-done-sep">
+          <span class="ths-done-label tabular">已完成 ({{ item.count }})</span>
         </div>
 
-        <!-- Discreet Expand / Collapse Footer when > maxCollapsedCount habits exist -->
-        <button
-          v-if="hiddenCount > 0 || (expandedAll && habits.length > maxCollapsedCount)"
-          type="button"
-          class="ths-expand-btn"
-          @click="expandedAll = !expandedAll"
+        <!-- Habit Row -->
+        <div
+          v-else
+          class="ths-row"
+          :class="{
+            done: item.isDone,
+            focal: item.isFocal,
+            skip: item.habit.day.state === 'skip',
+            relapse: item.habit.day.state === 'relapse',
+          }"
+          role="button"
+          tabindex="0"
+          :aria-label="`${item.habit.task.title}，${rowSubtitle(item.habit)}`"
+          @pointerenter="hoveredHabitId = item.habit.task.id"
+          @pointerleave="hoveredHabitId === item.habit.task.id && (hoveredHabitId = null)"
+          @click="onQuickTap(item.habit)"
+          @keydown.enter.prevent="onQuickTap(item.habit)"
+          @keydown.space.prevent="onQuickTap(item.habit)"
+          @contextmenu.prevent="openStripMenu(item.habit, $event)"
         >
-          <span>{{ expandedAll ? '收起多余习惯' : `还有 ${hiddenCount} 项习惯 · 展开` }}</span>
-          <FIcon name="chevronDown" :size="11" class="ths-exp-chev" :class="{ open: expandedAll }" />
-        </button>
-      </div>
-    </div>
+          <!-- Leading Minimal Icon Disc (Solid Emerald for Focal Row, Bare Line for Others, Soft Sage for Done) -->
+          <span class="ths-icon-disc" aria-hidden="true">
+            <svg
+              class="ths-icon-svg"
+              viewBox="0 0 24 24"
+              :fill="getHabitIcon(item.habit.meta.iconKey).stroke ? 'none' : 'currentColor'"
+              :stroke="getHabitIcon(item.habit.meta.iconKey).stroke ? 'currentColor' : 'none'"
+              :stroke-width="getHabitIcon(item.habit.meta.iconKey).stroke ? 2 : 0"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                v-for="(p, pi) in getHabitIcon(item.habit.meta.iconKey).paths"
+                :key="pi"
+                :d="p"
+              />
+            </svg>
+          </span>
+
+          <!-- Title & Ultra-Concise Subtitle -->
+          <div class="ths-row-copy">
+            <strong class="ths-row-title">{{ item.habit.task.title }}</strong>
+            <span class="ths-row-sub tabular">{{ rowSubtitle(item.habit) }}</span>
+          </div>
+
+          <!-- Discreet Minus Button on Hover for Partial Count Habits -->
+          <button
+            v-if="item.habit.meta.kind === 'count' && item.habit.day.value > 0 && !item.isDone"
+            type="button"
+            class="ths-minus-btn"
+            aria-label="减少计数"
+            @click.stop="onCountDecrement(item.habit)"
+          >
+            −
+          </button>
+
+          <!-- Signature Right Circular Check Control with Hover Halo -->
+          <span
+            class="ths-check-wrap"
+            :class="{
+              checked: item.isDone && item.habit.day.state !== 'skip',
+              skipped: item.habit.day.state === 'skip',
+              partial: !item.isDone && item.habit.meta.kind === 'count' && item.habit.day.value > 0,
+            }"
+            aria-hidden="true"
+          >
+            <svg
+              v-if="!item.isDone && item.habit.meta.kind === 'count' && item.habit.day.value > 0"
+              class="ths-count-arc"
+              viewBox="0 0 24 24"
+              fill="none"
+            >
+              <circle
+                class="ths-count-arc-fill"
+                cx="12"
+                cy="12"
+                :r="COUNT_RING_R"
+                :stroke-dasharray="COUNT_RING_C"
+                :stroke-dashoffset="countRingOffset(item.habit.day.ratio)"
+                transform="rotate(-90 12 12)"
+              />
+            </svg>
+
+            <svg class="ths-chk-svg" viewBox="0 0 14 14" fill="none">
+              <path
+                class="ths-chk-path"
+                d="M3.1 7.3 5.8 10 11 4.3"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </span>
+        </div>
+      </template>
+    </TransitionGroup>
+
+    <!-- Minimal Overflow Trigger Only When > maxVisible Habits Exist -->
+    <button
+      v-if="totalHidden > 0 || (expandedAll && habits.length > maxVisible)"
+      type="button"
+      class="ths-more-btn"
+      @click="expandedAll = !expandedAll"
+    >
+      {{ expandedAll ? '收起' : `展开其余 ${totalHidden} 项` }}
+    </button>
   </section>
 </template>
 
 <style scoped>
-/* WWDC25 Interactive Snippet Outer Concentric Container */
-.ths-snippet {
-  --ths-r-outer: 20px;
-  --ths-pad: 12px;
-  --ths-r-inner: 13px;
-  border-radius: var(--ths-r-outer);
-  padding: var(--ths-pad);
-  border: 1px solid var(--ws-hairline);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, #10a37f 4.5%, var(--ws-card-bg)) 0%,
-    var(--ws-card-bg) 100%
-  );
-  box-shadow: 0 2px 10px rgba(15, 16, 20, 0.035);
+.ths-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ths-card {
+  --ths-emerald: #108a47;
+  --ths-emerald-soft: rgba(16, 138, 71, 0.11);
+  --ths-emerald-halo: rgba(16, 138, 71, 0.15);
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  transition:
-    border-color var(--duration-fast, 250ms) var(--ease-smooth-out),
-    background-color var(--duration-fast, 250ms) var(--ease-smooth-out),
-    box-shadow var(--duration-fast, 250ms) var(--ease-smooth-out);
+  gap: 14px;
+  padding: 18px 20px 14px;
+  border-radius: 20px;
+  background: var(--ws-card-bg, #ffffff);
+  border: 1px solid var(--ws-hairline, rgba(15, 23, 42, 0.065));
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 6px 20px rgba(15, 23, 42, 0.035);
+  transition: border-color 220ms ease, box-shadow 240ms ease;
 }
 
-.ths-snippet.all-done {
-  border-color: color-mix(in srgb, #10a37f 32%, var(--ws-hairline));
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, #10a37f 10%, var(--ws-card-bg)) 0%,
-    color-mix(in srgb, #0ea5e9 4%, var(--ws-card-bg)) 100%
-  );
+.ths-card.compact {
+  padding: 15px 15px 12px;
+  gap: 12px;
+  border-radius: 18px;
 }
 
-.ths-snippet.collapsed {
-  gap: 0;
-}
-
-.ths-snippet.compact {
-  --ths-r-outer: 18px;
-  --ths-pad: 10px 10px;
-  --ths-r-inner: 12px;
-  margin: 2px 0 4px;
-  gap: 8px;
-}
-
-/* Header: Glanceable Progress Ring + Dialogue + Deep Link */
+/* ── Header ── */
 .ths-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .ths-head-left {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.ths-ring-badge {
-  position: relative;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  border-radius: 999px;
-  background: color-mix(in srgb, #10a37f 10%, var(--ws-card-subtle));
-  display: inline-grid;
-  place-items: center;
-  color: #0e8a6b;
-  transition: background-color var(--duration-fast, 250ms) var(--ease-smooth-out), color var(--duration-fast, 250ms) var(--ease-smooth-out);
-}
-
-.ths-ring-badge.full {
-  background: #10a37f;
-  color: #ffffff;
-  box-shadow: 0 3px 10px rgba(16, 163, 127, 0.28);
-}
-
-.ths-ring-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  transform: rotate(-90deg);
-}
-
-.ths-ring-track {
-  fill: none;
-  stroke: color-mix(in srgb, #10a37f 18%, transparent);
-  stroke-width: 2.5;
-}
-
-.ths-ring-fill {
-  fill: none;
-  stroke: #10a37f;
-  stroke-width: 2.6;
-  stroke-linecap: round;
-  transition: stroke-dashoffset 380ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1));
-}
-
-.ths-ring-badge.full .ths-ring-fill {
-  stroke: rgba(255, 255, 255, 0.85);
-}
-
-.ths-ring-num {
-  position: relative;
-  z-index: 1;
-  font-size: 11.5px;
-  font-weight: 840;
-  line-height: 1;
-}
-
-.ths-ring-check {
-  position: relative;
-  z-index: 1;
-}
-
-.ths-head-copy {
-  flex: 1;
-  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-}
-
-.ths-headline-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
   min-width: 0;
 }
 
-.ths-headline {
-  font-size: 14px;
-  font-weight: 780;
-  letter-spacing: -0.015em;
-  line-height: 1.2;
-  color: var(--ws-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ths-snippet.compact .ths-headline {
-  font-size: 13.5px;
-}
-
-.ths-ratio-pill {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--ws-stone-pill);
-  color: var(--ws-ink-secondary);
-  font-size: 10.5px;
-  font-weight: 760;
-}
-
-.ths-ratio-pill.full {
-  background: color-mix(in srgb, #10a37f 16%, transparent);
-  color: #0d8a6b;
-}
-
-/* Color-Coded Per-Habit Glanceable Spectrum Bar */
-.ths-spectrum {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  max-width: 240px;
-}
-
-.ths-spec-seg {
-  flex: 1;
-  height: 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ws-ink) 9%, transparent);
-  transition: background-color var(--duration-fast, 250ms) var(--ease-smooth-out), transform var(--duration-quick, 150ms) var(--ease-smooth-out);
-}
-
-.ths-spec-seg.partial {
-  background: color-mix(in srgb, var(--seg-tint) 52%, transparent);
-}
-
-.ths-spec-seg.done,
-.ths-spec-seg.relapse {
-  background: var(--seg-tint);
-}
-
-.ths-spec-seg.skip {
-  background: color-mix(in srgb, var(--seg-tint) 30%, transparent);
-}
-
-.ths-head-acts {
-  flex: none;
+.ths-title-slot {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-.ths-fold-btn,
-.ths-more {
-  height: 26px;
-  border: 0;
-  padding: 0 9px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ws-ink) 5.5%, transparent);
-  color: var(--ws-ink-secondary);
-  font: inherit;
-  font-size: 11.5px;
+.ths-title {
+  margin: 0;
+  font-size: 16px;
   font-weight: 660;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--ws-ink, #18181b);
+}
+
+.ths-title-arrow {
+  color: var(--ws-muted, #8e8e93);
+  opacity: 0;
+  transform: translateX(-3px);
+  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ths-head-left:hover .ths-title-arrow {
+  opacity: 0.72;
+  transform: translateX(0);
+}
+
+.ths-meta {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  cursor: pointer;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 450;
+  line-height: 1.3;
+  color: var(--ws-muted, #8e8e93);
+}
+
+.ths-dot {
+  opacity: 0.6;
+}
+
+.ths-ratio {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 1px;
+}
+
+/* Symmetric Text Swap (transitions-polish: 150ms, 4px, 2px blur) */
+.ths-title-swap-enter-active,
+.ths-title-swap-leave-active {
   transition:
-    background-color var(--duration-quick, 150ms) var(--ease-smooth-out),
-    color var(--duration-quick, 150ms) var(--ease-smooth-out),
-    transform var(--duration-quick, 150ms) var(--ease-smooth-out);
+    opacity 150ms ease-in-out,
+    transform 150ms ease-in-out,
+    filter 150ms ease-in-out;
 }
 
-.ths-fold-btn:hover,
-.ths-more:hover {
-  background: color-mix(in srgb, var(--ws-ink) 10%, transparent);
-  color: var(--ws-ink);
-}
-
-.ths-fold-btn:active,
-.ths-more:active {
-  transform: scale(0.95);
-}
-
-/* Smooth Accordion Wrapper for Result-Snippet Collapse */
-.ths-grid-acc {
-  display: grid;
-  grid-template-rows: 0fr;
+.ths-title-swap-enter-from {
   opacity: 0;
-  transition:
-    grid-template-rows var(--duration-fast, 250ms) var(--ease-smooth-out),
-    opacity var(--duration-quick, 150ms) var(--ease-smooth-out);
+  transform: translateY(4px);
+  filter: blur(2px);
 }
 
-.ths-grid-acc.open {
-  grid-template-rows: 1fr;
-  opacity: 1;
+.ths-title-swap-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+  filter: blur(2px);
 }
 
-.ths-grid-acc-inner {
-  overflow: hidden;
+/* ── 7-Day Segmented Pie Strip ── */
+.ths-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  padding: 2px 0 4px;
+}
+
+.ths-day {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-
-/* Concentric 2-Column Actionable Snippet Grid */
-.ths-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.ths-snippet.compact .ths-grid {
-  gap: 7px;
-}
-
-.ths-tile {
-  --hb-tint: #10a37f;
-  position: relative;
-  overflow: hidden;
-  padding: 9px 10px 10px 10px;
-  border-radius: var(--ths-r-inner);
-  border: 1px solid color-mix(in srgb, var(--hb-tint) 20%, var(--ws-hairline));
-  background: color-mix(in srgb, var(--hb-tint) 8.5%, var(--ws-card-subtle));
-  color: var(--ws-ink);
-  display: flex;
   align-items: center;
-  gap: 9px;
-  text-align: left;
+  gap: 6px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
   cursor: pointer;
   user-select: none;
-  outline: none;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ths-day:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+.ths-day:not(:disabled):active {
+  transform: scale(0.94);
+}
+
+.ths-day.future {
+  cursor: default;
+}
+
+.ths-day-wk {
+  font-size: 11px;
+  font-weight: 520;
+  line-height: 1;
+  color: var(--ws-muted, #8e8e93);
+  transition: color 160ms ease, font-weight 160ms ease;
+}
+
+.ths-day.active .ths-day-wk {
+  color: var(--ws-ink, #18181b);
+  font-weight: 700;
+}
+
+.ths-day.future .ths-day-wk {
+  opacity: 0.45;
+}
+
+/* ── Unified FLIP Habit List ── */
+.ths-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ths-done-sep {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 4px 4px;
+  margin-top: 2px;
+  border-top: 1px solid rgba(15, 23, 42, 0.055);
+}
+
+.ths-list > .ths-done-sep:first-child {
+  margin-top: 0;
+  padding-top: 8px;
+}
+
+.ths-done-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ws-muted, #9ca3af);
+  letter-spacing: 0.01em;
+}
+
+.ths-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 6px;
+  margin: 0 -6px;
+  border-radius: 12px;
+  cursor: pointer;
+  user-select: none;
   transition:
-    transform var(--duration-quick, 150ms) var(--ease-smooth-out),
-    background-color var(--duration-quick, 150ms) var(--ease-smooth-out),
-    border-color var(--duration-quick, 150ms) var(--ease-smooth-out),
-    box-shadow var(--duration-quick, 150ms) var(--ease-smooth-out);
+    background-color 160ms ease,
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.ths-snippet.compact .ths-tile {
-  padding: 8px 8px 9px 8px;
-  gap: 7px;
+.ths-row:hover {
+  background: rgba(15, 23, 42, 0.028);
 }
 
-@media (hover: hover) {
-  .ths-tile:hover:not(.disabled) {
-    transform: translateY(-1px);
-    border-color: color-mix(in srgb, var(--hb-tint) 44%, transparent);
-    background: color-mix(in srgb, var(--hb-tint) 13%, var(--ws-card-subtle));
-    box-shadow: 0 4px 12px color-mix(in srgb, var(--hb-tint) 12%, transparent);
-  }
+.ths-row:focus-visible {
+  outline: 2px solid var(--ths-emerald);
+  outline-offset: -1px;
 }
 
-.ths-tile:active:not(.disabled) {
-  transform: scale(0.98);
+/* Leading Icon Disc */
+.ths-icon-disc {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  background: transparent;
+  color: var(--ws-ink, #27272a);
+  transition:
+    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.34, 1.36, 0.64, 1);
 }
 
-.ths-tile:focus-visible {
-  box-shadow: 0 0 0 2px var(--hb-tint);
+.ths-row.focal:not(.done) .ths-icon-disc {
+  background: var(--ths-emerald);
+  color: #ffffff;
 }
 
-.ths-tile.win-live {
-  border-color: color-mix(in srgb, var(--hb-tint) 58%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--hb-tint) 22%, transparent);
+.ths-row.done .ths-icon-disc {
+  background: var(--ths-emerald-soft);
+  color: var(--ths-emerald);
 }
 
-.ths-tile.done {
-  background: color-mix(in srgb, var(--hb-tint) 15%, var(--ws-card-bg));
-  border-color: color-mix(in srgb, var(--hb-tint) 38%, transparent);
+.ths-row.relapse .ths-icon-disc {
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
 }
 
-.ths-tile.relapse {
-  border-color: color-mix(in srgb, #f59e0b 48%, transparent);
-  background: color-mix(in srgb, #f59e0b 11%, var(--ws-card-bg));
+.ths-icon-svg {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
-.ths-tile.skip {
-  opacity: 0.72;
-}
-
-.ths-tile.pulsing {
-  animation: ths-pop 320ms var(--ease-bounce, cubic-bezier(0.34, 1.36, 0.64, 1));
-}
-
-@keyframes ths-pop {
-  0% {
-    transform: scale(0.975);
-  }
-  55% {
-    transform: scale(1.015);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-.ths-copy {
+/* Row Copy */
+.ths-row-copy {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1.5px;
+  gap: 1px;
 }
 
-.ths-name {
+.ths-row-title {
   font-size: 13.5px;
-  font-weight: 760;
-  letter-spacing: -0.01em;
-  line-height: 1.25;
-  color: var(--ws-ink);
+  font-weight: 560;
+  line-height: 1.3;
+  color: var(--ws-ink, #18181b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 220ms ease;
+}
+
+.ths-row.done .ths-row-title {
+  color: #8e8e93;
+  font-weight: 480;
+}
+
+.ths-row-sub {
+  font-size: 11.5px;
+  font-weight: 430;
+  line-height: 1.3;
+  color: #9ca3af;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.ths-snippet.compact .ths-name {
-  font-size: 12.5px;
+.ths-row.done .ths-row-sub {
+  color: #b0b3b8;
 }
 
-.ths-sub {
-  font-size: 11px;
-  font-weight: 620;
-  color: var(--ws-ink-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ths-tile.win-live .ths-sub {
-  color: var(--hb-tint);
-  font-weight: 740;
-}
-
-/* Inline Quantitative Stepper Pill (Desktop) */
-.ths-stepper {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--hb-tint) 12%, var(--ws-card-bg));
-  border: 1px solid color-mix(in srgb, var(--hb-tint) 26%, transparent);
-}
-
-.ths-step-min,
-.ths-step-add {
+/* Quiet Hover Decrement for Count Habits */
+.ths-minus-btn {
+  width: 22px;
   height: 22px;
+  border-radius: 50%;
   border: 0;
-  border-radius: 999px;
-  font: inherit;
-  font-weight: 800;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ws-muted, #71717a);
+  font-size: 13px;
+  line-height: 1;
   display: inline-grid;
   place-items: center;
   cursor: pointer;
+  opacity: 0;
+  transform: scale(0.88);
   transition:
-    background-color var(--duration-quick, 150ms) var(--ease-smooth-out),
-    transform var(--duration-quick, 150ms) var(--ease-smooth-out);
+    opacity 150ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms ease;
 }
 
-.ths-step-min {
-  width: 22px;
-  background: transparent;
-  color: var(--ws-ink-secondary);
-  font-size: 13px;
+.ths-row:hover .ths-minus-btn,
+.ths-minus-btn:focus-visible {
+  opacity: 1;
+  transform: scale(1);
 }
 
-.ths-step-min:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ws-ink) 8%, transparent);
-  color: var(--ws-ink);
+.ths-minus-btn:hover {
+  background: rgba(15, 23, 42, 0.12);
+  color: var(--ws-ink, #18181b);
 }
 
-.ths-step-min:disabled {
-  opacity: 0.3;
-  cursor: default;
-}
-
-.ths-step-add {
-  min-width: 28px;
-  padding: 0 7px;
-  background: var(--hb-tint);
-  color: #ffffff;
-  font-size: 11px;
-}
-
-.ths-step-add:active:not(:disabled),
-.ths-step-min:active:not(:disabled) {
-  transform: scale(0.92);
-}
-
-/* Tactile Check Circle with Animated Stroke Draw */
-.ths-check {
-  width: 24px;
-  height: 24px;
-  border-radius: 999px;
-  border: 1.6px solid color-mix(in srgb, var(--hb-tint) 48%, transparent);
-  background: color-mix(in srgb, var(--ws-card-bg) 75%, transparent);
-  display: inline-grid;
-  place-items: center;
-  color: var(--hb-tint);
-  flex: none;
-  font-size: 13.5px;
-  font-weight: 800;
-  transition:
-    background-color var(--duration-quick, 150ms) var(--ease-smooth-out),
-    border-color var(--duration-quick, 150ms) var(--ease-smooth-out),
-    transform var(--duration-fast, 250ms) var(--ease-bounce);
-}
-
-.ths-snippet.compact .ths-check {
+/* Signature Right Circular Check Button + Hover Halo */
+.ths-check-wrap {
+  position: relative;
   width: 22px;
   height: 22px;
+  border-radius: 50%;
+  border: 1.6px solid #d4d4d8;
+  background: transparent;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-right: 2px;
+  transition:
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 220ms cubic-bezier(0.34, 1.36, 0.64, 1);
 }
 
-.ths-tile.done .ths-check {
-  background: var(--hb-tint);
-  border-color: var(--hb-tint);
-  color: #ffffff;
-  box-shadow: 0 2px 7px color-mix(in srgb, var(--hb-tint) 36%, transparent);
+.ths-row:hover .ths-check-wrap:not(.checked):not(.skipped) {
+  border-color: var(--ths-emerald);
+  background: var(--ths-emerald);
+  box-shadow: 0 0 0 5px var(--ths-emerald-halo);
 }
 
-.ths-tile.relapse .ths-check {
-  background: #f59e0b;
-  border-color: #f59e0b;
-  color: #ffffff;
+.ths-row:active .ths-check-wrap {
+  transform: scale(0.86);
+}
+
+.ths-check-wrap.checked {
+  border-color: var(--ths-emerald);
+  background: var(--ths-emerald);
+}
+
+.ths-row:hover .ths-check-wrap.checked {
+  box-shadow: 0 0 0 5px var(--ths-emerald-halo);
+}
+
+.ths-check-wrap.skipped {
+  border-color: transparent;
+  background: rgba(156, 163, 175, 0.25);
+  color: #71717a;
+}
+
+.ths-check-wrap.partial {
+  border-color: rgba(16, 138, 71, 0.28);
+}
+
+.ths-count-arc {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  pointer-events: none;
+}
+
+.ths-count-arc-fill {
+  stroke: var(--ths-emerald);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ths-chk-svg {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
+  display: block;
 }
 
 .ths-chk-path {
   stroke-dasharray: 16;
+  stroke-dashoffset: 16;
+  transition: stroke-dashoffset 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Preview checkmark smoothly draws in on hover (matching video 00:00 & 00:01!) */
+.ths-row:hover .ths-check-wrap:not(.checked):not(.skipped) .ths-chk-path {
   stroke-dashoffset: 0;
-  animation: ths-chk-draw 260ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1));
+  opacity: 0.92;
+  transition: stroke-dashoffset 200ms cubic-bezier(0.22, 1, 0.36, 1) 40ms;
 }
 
-@keyframes ths-chk-draw {
-  from {
-    stroke-dashoffset: 16;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
+.ths-check-wrap.checked .ths-chk-path {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 260ms cubic-bezier(0.22, 1, 0.36, 1) 50ms;
 }
 
-.ths-plus {
-  line-height: 1;
+/* FLIP TransitionGroup Smooth Glide */
+.ths-flow-move {
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.ths-micro-bar {
+.ths-flow-enter-active {
+  transition:
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ths-flow-leave-active {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
-  height: 3px;
-  background: color-mix(in srgb, var(--hb-tint) 14%, transparent);
   pointer-events: none;
+  transition:
+    opacity 160ms ease,
+    transform 180ms ease;
 }
 
-.ths-micro-fill {
-  display: block;
-  height: 100%;
-  background: var(--hb-tint);
-  border-radius: 0 999px 999px 0;
-  transition: width 320ms var(--ease-smooth-out);
+.ths-flow-enter-from,
+.ths-flow-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
 }
 
-/* Expand / Collapse Remaining Habits Footer Pill */
-.ths-expand-btn {
+.ths-more-btn {
   align-self: center;
-  height: 24px;
-  padding: 0 11px;
+  padding: 4px 12px;
   border: 0;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ws-ink) 5%, transparent);
-  color: var(--ws-ink-secondary);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 660;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  background: transparent;
+  color: var(--ws-muted, #8e8e93);
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background-color var(--duration-quick, 150ms) var(--ease-smooth-out), color var(--duration-quick, 150ms) var(--ease-smooth-out);
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
-.ths-expand-btn:hover {
-  background: color-mix(in srgb, var(--ws-ink) 9%, transparent);
-  color: var(--ws-ink);
-}
-
-.ths-exp-chev {
-  transition: transform var(--duration-fast, 250ms) var(--ease-smooth-out);
-}
-
-.ths-exp-chev.open {
-  transform: scaleY(-1);
-}
-
-/* Soft Cross-Blur Headline Swap */
-.ths-swap-enter-active,
-.ths-swap-leave-active {
-  transition:
-    opacity var(--duration-quick, 150ms) var(--ease-in-out, ease-in-out),
-    filter var(--duration-quick, 150ms) var(--ease-in-out, ease-in-out);
-}
-.ths-swap-enter-from,
-.ths-swap-leave-to {
-  opacity: 0;
-  filter: blur(var(--blur-small, 2px));
-}
-
-.tabular {
-  font-variant-numeric: tabular-nums;
-}
-
-@media (max-width: 560px) {
-  .ths-snippet:not(.compact) .ths-grid {
-    grid-template-columns: 1fr;
-  }
+.ths-more-btn:hover {
+  background: rgba(15, 23, 42, 0.05);
+  color: var(--ws-ink, #18181b);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ths-tile,
-  .ths-tile.pulsing,
+  .ths-flow-move,
+  .ths-flow-enter-active,
+  .ths-flow-leave-active,
+  .ths-title-swap-enter-active,
+  .ths-title-swap-leave-active,
+  .ths-icon-disc,
+  .ths-check-wrap,
   .ths-chk-path,
-  .ths-ring-fill,
-  .ths-grid-acc,
-  .ths-swap-enter-active,
-  .ths-swap-leave-active {
+  .ths-count-arc-fill {
     animation: none !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
   }
 }
 </style>
 
 <style>
-html[data-ws-theme='dark'] .ths-ratio-pill.full {
-  background: rgba(52, 211, 153, 0.2);
-  color: #6ee7b7;
+html[data-ws-theme='dark'] .ths-card {
+  --ths-emerald: #17a354;
+  --ths-emerald-soft: rgba(23, 163, 84, 0.16);
+  --ths-emerald-halo: rgba(23, 163, 84, 0.22);
+  background: var(--ws-card-bg, #1b1c20);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.26);
 }
-html[data-ws-theme='dark'] .ths-ring-badge:not(.full) {
-  color: #34d399;
+
+html[data-ws-theme='dark'] .ths-done-sep {
+  border-top-color: rgba(255, 255, 255, 0.075);
+}
+
+html[data-ws-theme='dark'] .ths-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+html[data-ws-theme='dark'] .ths-row.done .ths-row-title {
+  color: rgba(255, 255, 255, 0.44);
+}
+
+html[data-ws-theme='dark'] .ths-row-sub {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+html[data-ws-theme='dark'] .ths-row.done .ths-row-sub {
+  color: rgba(255, 255, 255, 0.30);
+}
+
+html[data-ws-theme='dark'] .ths-check-wrap:not(.checked):not(.skipped) {
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+html[data-ws-theme='dark'] .ths-minus-btn {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.65);
 }
 </style>

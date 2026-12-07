@@ -1621,3 +1621,125 @@ export function computeHabitTimeInsights(
     last30DaysDone,
   };
 }
+
+export interface HabitStripDay {
+  iso: ISODate;
+  wk: string;
+  dayNum: number;
+  isToday: boolean;
+  isFuture: boolean;
+  activeCount: number;
+  doneCount: number;
+  ratio: number;
+  allDone: boolean;
+}
+
+/**
+ * Builds a 7-day aggregated completion strip across all active habits.
+ * - `mode: 'week'` shows the full calendar week containing `anchorDate` (past, today, future).
+ * - `mode: 'recent7'` shows the trailing 7 days ending on `today`.
+ */
+export function buildHabitDayStrip(
+  habits: Array<Pick<Task, 'start'> & { habit: HabitMeta }>,
+  anchorDate: ISODate,
+  today: ISODate,
+  weekStart: 0 | 1,
+  mode: 'week' | 'recent7' = 'week',
+): HabitStripDay[] {
+  const startIso = mode === 'week' ? startOfWeek(anchorDate, weekStart) : addDays(today, -6);
+  const out: HabitStripDay[] = [];
+
+  for (let i = 0; i < 7; i++) {
+    const iso = addDays(startIso, i);
+    const isFuture = iso > today;
+    const isToday = iso === today;
+    const [, , dayNum] = parts(iso);
+    const wk = WEEKDAY_SHORT[weekday(iso)];
+
+    let activeCount = 0;
+    let doneCount = 0;
+
+    if (!isFuture) {
+      for (const h of habits) {
+        const day = evaluateHabitDay(h.habit, h.start, iso, today);
+        if (day.state === 'skip') continue;
+        activeCount++;
+        if (day.state === 'done') doneCount++;
+      }
+    }
+
+    const ratio = activeCount > 0 ? Math.min(1, doneCount / activeCount) : 0;
+    out.push({
+      iso,
+      wk,
+      dayNum,
+      isToday,
+      isFuture,
+      activeCount,
+      doneCount,
+      ratio,
+      allDone: !isFuture && activeCount > 0 && doneCount >= activeCount,
+    });
+  }
+
+  return out;
+}
+
+export interface AllHabitsStreakInfo {
+  /** Consecutive all-done days strictly before `today` (skip-all days bridged without breaking). */
+  beforeToday: number;
+  /** Whether every active (non-skipped) habit is done on `today`. */
+  todayAllDone: boolean;
+  /** Total active streak (`beforeToday + (todayAllDone ? 1 : 0)`). */
+  streak: number;
+}
+
+/**
+ * Computes the global all-habits-completed streak for the header flame badge.
+ * Allows clean separation between pre-today streak (unlit flame) and today-completed streak (+1 ignited flame).
+ */
+export function computeAllHabitsStreak(
+  habits: Array<Pick<Task, 'start'> & { habit: HabitMeta }>,
+  today: ISODate,
+): AllHabitsStreakInfo {
+  if (!habits.length) {
+    return { beforeToday: 0, todayAllDone: false, streak: 0 };
+  }
+
+  const evalAll = (iso: ISODate): 'all' | 'skip' | 'miss' => {
+    let active = 0;
+    let done = 0;
+    let skipped = 0;
+    for (const h of habits) {
+      const d = evaluateHabitDay(h.habit, h.start, iso, today);
+      if (d.state === 'skip') {
+        skipped++;
+        continue;
+      }
+      active++;
+      if (d.state === 'done') done++;
+    }
+    if (active === 0) return skipped > 0 ? 'skip' : 'miss';
+    return done >= active ? 'all' : 'miss';
+  };
+
+  const todayAllDone = evalAll(today) === 'all';
+  let beforeToday = 0;
+  let cur = addDays(today, -1);
+
+  for (let i = 0; i < 365; i++) {
+    const res = evalAll(cur);
+    if (res === 'all') {
+      beforeToday++;
+    } else if (res === 'miss') {
+      break;
+    }
+    cur = addDays(cur, -1);
+  }
+
+  return {
+    beforeToday,
+    todayAllDone,
+    streak: beforeToday + (todayAllDone ? 1 : 0),
+  };
+}

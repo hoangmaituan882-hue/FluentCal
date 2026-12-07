@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { FIcon, showMenu, type MenuItem } from '@/fluent';
 import type { HabitMeta, HabitTimeOfDay, HabitWidgetStyle, ISODate, Task } from '@/types';
-import { addDays, addMonths, parts, startOfMonth, weekday, WEEKDAY_SHORT } from '@/lib/date';
+import { addMonths, parts, startOfMonth, WEEKDAY_SHORT } from '@/lib/date';
 import {
+  buildHabitDayStrip,
   buildHabitMonthCells,
+  computeAllHabitsStreak,
   computeHabitTimeInsights,
   computeHabitWeekdayRates,
   defaultWidgetStyleForHabit,
@@ -37,6 +39,8 @@ import FushiTonalCard from './FushiTonalCard.vue';
 import HabitEditorModal from './HabitEditorModal.vue';
 import HabitEmblem from './HabitEmblem.vue';
 import HabitInsightsView from './HabitInsightsView.vue';
+import HabitPieDial from './HabitPieDial.vue';
+import HabitStreakFlame from './HabitStreakFlame.vue';
 import HabitWidgetBody from './HabitWidgetBody.vue';
 import HabitWidgetStyleGlyph from './HabitWidgetStyleGlyph.vue';
 import HabitWidgetStylePopover from './HabitWidgetStylePopover.vue';
@@ -122,38 +126,22 @@ const { style: timePillStyle, ready: timePillReady, visible: timePillVisible } =
   [timeFilter, pageTab],
 );
 
-// Sliding indicator for 7-Day Quick Backfill Ribbon inside Hero Card
-const sevenDayRef = ref<HTMLElement>();
-const { style: dayPillStyle, ready: dayPillReady, visible: dayPillVisible } = useSlidingIndicator(
-  sevenDayRef,
-  '.hv-d-pill.active',
-  [selectedDay, pageTab, isPhone],
-);
-
-const isTodaySelected = computed(() => selectedDay.value === now.value);
-const selectedParts = computed(() => parts(selectedDay.value));
-const todayParts = computed(() => parts(now.value));
-
-// 7-day quick backfill ribbon ending on today
-const recent7Days = computed(() =>
-  Array.from({ length: 7 }, (_, i) => {
-    const iso = addDays(now.value, i - 6);
-    const [, , d] = parts(iso);
-    return {
-      iso,
-      day: d,
-      wk: WEEKDAY_SHORT[weekday(iso)],
-      isToday: iso === now.value,
-    };
-  }),
-);
-
-const allHabits = computed<ResolvedHabit[]>(() =>
+// 7-day quick backfill ribbon ending on today with live N-slice completion telemetry
+const rawActiveHabitTasks = computed(() =>
   taskList.value
     .filter(isHabitTask)
     .filter((t) => !t.habit.archived)
-    .map((t) => resolveHabit(t, selectedDay.value, now.value, weekStart.value))
-    .sort((a, b) => a.task.order - b.task.order || a.task.createdAt - b.task.createdAt),
+    .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt),
+);
+
+const recent7Days = computed(() =>
+  buildHabitDayStrip(rawActiveHabitTasks.value, selectedDay.value, now.value, weekStart.value, 'recent7'),
+);
+
+const heroStreakInfo = computed(() => computeAllHabitsStreak(rawActiveHabitTasks.value, now.value));
+
+const allHabits = computed<ResolvedHabit[]>(() =>
+  rawActiveHabitTasks.value.map((t) => resolveHabit(t, selectedDay.value, now.value, weekStart.value)),
 );
 
 const archivedHabits = computed<ResolvedHabit[]>(() =>
@@ -171,6 +159,10 @@ const visibleHabits = computed(() => {
   );
 });
 
+const isTodaySelected = computed(() => selectedDay.value === now.value);
+const selectedParts = computed(() => parts(selectedDay.value));
+const todayParts = computed(() => parts(now.value));
+
 const selectedDayStats = computed(() => {
   const list = allHabits.value;
   let done = 0;
@@ -184,7 +176,56 @@ const selectedDayStats = computed(() => {
   }
   const pct = activeCount > 0 ? Math.round((done / activeCount) * 100) : 0;
   const avgStrength = list.length > 0 ? Math.round(strengthSum / list.length) : 0;
-  return { done, activeCount, total: list.length, pct, avgStrength };
+  const allDone = activeCount > 0 && done >= activeCount;
+  return { done, activeCount, total: list.length, pct, avgStrength, allDone };
+});
+
+// 280ms climax beat synced across Hero pie dial, title swap, and streak flame ignition
+const heroSettledAllDone = ref(selectedDayStats.value.allDone);
+let heroClimaxTimer: ReturnType<typeof setTimeout> | null = null;
+
+watch(
+  () => [selectedDayStats.value.allDone, selectedDay.value] as const,
+  ([allDone, day], prev) => {
+    if (heroClimaxTimer) {
+      clearTimeout(heroClimaxTimer);
+      heroClimaxTimer = null;
+    }
+    const dayChanged = prev && prev[1] !== day;
+    if (!allDone) {
+      heroSettledAllDone.value = false;
+      return;
+    }
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (dayChanged || reduced) {
+      heroSettledAllDone.value = true;
+      return;
+    }
+    heroClimaxTimer = setTimeout(() => {
+      heroSettledAllDone.value = true;
+      heroClimaxTimer = null;
+    }, 280);
+  },
+  { immediate: true },
+);
+
+const heroStreakIgnited = computed(() =>
+  isTodaySelected.value ? heroSettledAllDone.value : heroStreakInfo.value.todayAllDone,
+);
+
+const heroDisplayStreak = computed(() => {
+  if (isTodaySelected.value && heroStreakInfo.value.todayAllDone && !heroSettledAllDone.value) {
+    return heroStreakInfo.value.beforeToday;
+  }
+  return heroStreakInfo.value.streak;
+});
+
+const heroHeadline = computed(() => {
+  if (heroSettledAllDone.value) return '全部达成';
+  return isTodaySelected.value ? '今日习惯' : `${selectedParts.value[1]}月${selectedParts.value[2]}日`;
 });
 
 // Streaks-inspired SVG ring geometry for Hero Emblem
@@ -849,6 +890,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', onWindowBlur);
   if (clockTimer) clearInterval(clockTimer);
   if (settleTimer) clearTimeout(settleTimer);
+  if (heroClimaxTimer) clearTimeout(heroClimaxTimer);
   clearHoverHud();
   for (const t of pulseTimers.values()) clearTimeout(t);
   pulseTimers.clear();
@@ -1014,43 +1056,56 @@ onBeforeUnmount(() => {
 
         <div class="hv-hero-top">
           <div class="hv-hero-copy">
-            <div class="hv-hero-label">
-              {{ isTodaySelected ? '今日习惯打卡' : `${selectedParts[1]}月${selectedParts[2]}日 补签视图` }}
-            </div>
-            <div class="hv-hero-sub">
-              <span>平均习惯强度 <NumberPop :value="selectedDayStats.avgStrength" />%</span>
-              <span>· {{ selectedDayStats.total }} 项习惯</span>
+            <div class="hv-hero-title-row">
+              <Transition name="hv-title-swap" mode="out-in">
+                <div :key="heroHeadline" class="hv-hero-label">{{ heroHeadline }}</div>
+              </Transition>
               <button
                 v-if="!isTodaySelected"
                 type="button"
                 class="hv-back-today"
                 @click="selectedDay = now"
               >
-                回到今天
+                今天
               </button>
+            </div>
+            <div class="hv-hero-sub tabular">
+              <span><NumberPop :value="selectedDayStats.done" /> / {{ selectedDayStats.activeCount }}</span>
+              <span>· 强度 <NumberPop :value="selectedDayStats.avgStrength" />%</span>
             </div>
           </div>
 
-          <!-- 7-Day Interactive Backfill Strip with Liquid Sliding Pill -->
-          <div ref="sevenDayRef" class="hv-7day" role="radiogroup" aria-label="近 7 天快速补签">
-            <span
-              v-if="dayPillVisible"
-              class="ws-slide-pill hv-day-slide"
-              :class="{ 'no-anim': !dayPillReady }"
-              :style="dayPillStyle"
-              aria-hidden="true"
+          <div class="hv-hero-right">
+            <!-- 7-Day Segmented Pie Backfill Strip -->
+            <div class="hv-7day" role="radiogroup" aria-label="近 7 天习惯进度">
+              <button
+                v-for="d in recent7Days"
+                :key="d.iso"
+                type="button"
+                role="radio"
+                class="hv-d-pill"
+                :class="{ active: selectedDay === d.iso, today: d.isToday }"
+                :aria-checked="selectedDay === d.iso ? 'true' : 'false'"
+                :aria-label="`${d.iso}，已完成 ${d.doneCount} / ${d.activeCount}`"
+                @click="selectedDay = d.iso"
+              >
+                <span class="hv-d-wk">{{ d.isToday ? '今' : d.wk }}</span>
+                <HabitPieDial
+                  :done="d.doneCount"
+                  :total="d.activeCount"
+                  :size="isPhone ? 26 : 30"
+                  :focused="selectedDay === d.iso"
+                  :is-future="d.isFuture"
+                  :settled-all-done="selectedDay === d.iso ? heroSettledAllDone : d.allDone"
+                />
+              </button>
+            </div>
+
+            <HabitStreakFlame
+              :streak="heroDisplayStreak"
+              :ignited="heroStreakIgnited"
+              :compact="isPhone"
             />
-            <button
-              v-for="d in recent7Days"
-              :key="d.iso"
-              type="button"
-              class="hv-d-pill"
-              :class="{ active: selectedDay === d.iso, today: d.isToday }"
-              @click="selectedDay = d.iso"
-            >
-              <span class="hv-d-wk">{{ d.isToday ? '今' : d.wk }}</span>
-              <strong class="hv-d-num tabular">{{ d.day }}</strong>
-            </button>
           </div>
         </div>
 
@@ -1819,10 +1874,43 @@ onBeforeUnmount(() => {
 
 .hv-hero-top {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 14px;
+}
+
+.hv-hero-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hv-hero-right {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.hv-title-swap-enter-active,
+.hv-title-swap-leave-active {
+  transition:
+    opacity 150ms ease-in-out,
+    transform 150ms ease-in-out,
+    filter 150ms ease-in-out;
+}
+
+.hv-title-swap-enter-from {
+  opacity: 0;
+  transform: translateY(4px);
+  filter: blur(2px);
+}
+
+.hv-title-swap-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+  filter: blur(2px);
 }
 
 .hv-hero-label {
@@ -1839,12 +1927,12 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 6px;
   font-size: 12px;
-  font-weight: 620;
+  font-weight: 560;
   color: var(--fc-sub);
 }
 
 .hv-back-today {
-  padding: 1px 8px;
+  padding: 2px 9px;
   border: 0;
   border-radius: 999px;
   background: var(--fc-fill);
@@ -1855,28 +1943,20 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-/* 7-Day Interactive Backfill Strip with Liquid Sliding Pill */
+/* 7-Day Segmented Pie Backfill Strip */
 .hv-7day {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--fc-ink) 8%, transparent);
-}
-
-.hv-day-slide {
-  border-radius: 10px;
-  background: var(--fc-fill);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--fc-fill) 32%, transparent);
+  gap: 6px;
+  --hpd-gap: var(--fc-bg, #ffffff);
+  --hpd-empty: color-mix(in srgb, var(--fc-ink) 12%, transparent);
 }
 
 .hv-d-pill {
   position: relative;
   z-index: 1;
-  width: 36px;
-  height: 40px;
+  padding: 2px 1px;
   border: 0;
   border-radius: 10px;
   background: transparent;
@@ -1885,17 +1965,16 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 1px;
+  gap: 5px;
   font: inherit;
   cursor: pointer;
   transition:
-    background-color var(--duration-quick, 150ms) var(--ease-smooth-out),
     color var(--duration-quick, 150ms) var(--ease-smooth-out),
     transform var(--duration-quick, 150ms) var(--ease-smooth-out);
 }
 
-.hv-d-pill:hover:not(.active) {
-  background: color-mix(in srgb, var(--fc-ink) 8%, transparent);
+.hv-d-pill:hover {
+  transform: translateY(-1px);
   color: var(--fc-ink);
 }
 
@@ -1904,14 +1983,19 @@ onBeforeUnmount(() => {
 }
 
 .hv-d-pill.active {
-  background: transparent;
-  color: var(--fc-on-fill, #ffffff);
+  color: var(--fc-ink);
 }
 
 .hv-d-wk {
-  font-size: 9.5px;
-  font-weight: 700;
-  opacity: 0.78;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  opacity: 0.72;
+}
+
+.hv-d-pill.active .hv-d-wk {
+  font-weight: 750;
+  opacity: 1;
 }
 
 .hv-d-num {

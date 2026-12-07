@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { HabitMeta, Task } from '@/types';
 import { addDays } from './date';
 import {
+  buildHabitDayStrip,
   buildHabitHeatmap,
   buildHabitMilestoneJourney,
   buildHabitRecentBars,
   buildHabitWeeklyPillars,
   buildHabitWeekRings,
+  computeAllHabitsStreak,
   computeCurrentStreak,
   computeHabitStrength,
   computeHabitTimeInsights,
@@ -278,5 +280,42 @@ describe('habits engine (check, count, quit & anti-guilt strength)', () => {
     expect(nextHabitWidgetStyle('window', 1)).toBe('spectrum');
     expect(nextHabitWidgetStyle('heatmap', 1)).toBe('window');
     expect(nextHabitWidgetStyle('window', -1)).toBe('heatmap');
+  });
+
+  it('builds 7-day aggregated habit pie strip and computes global all-done streak with ignition delta', () => {
+    const today = '2026-12-09'; // Wednesday
+    const h1 = makeHabitTask('喝水', '2026-12-01', {
+      logs: {
+        '2026-12-07': 1,
+        '2026-12-08': 1,
+        '2026-12-09': 1,
+      },
+    });
+    const h2 = makeHabitTask('阅读', '2026-12-01', {
+      logs: {
+        '2026-12-07': 1,
+        '2026-12-08': 1,
+      },
+    });
+
+    const week = buildHabitDayStrip([h1, h2], today, today, 1, 'week');
+    expect(week).toHaveLength(7);
+    expect(week[0]).toMatchObject({ iso: '2026-12-07', doneCount: 2, activeCount: 2, allDone: true });
+    expect(week[1]).toMatchObject({ iso: '2026-12-08', doneCount: 2, activeCount: 2, allDone: true });
+    expect(week[2]).toMatchObject({ iso: '2026-12-09', isToday: true, doneCount: 1, activeCount: 2, allDone: false });
+    expect(week[3]).toMatchObject({ iso: '2026-12-10', isFuture: true, activeCount: 0 });
+
+    const beforeComplete = computeAllHabitsStreak([h1, h2], today);
+    expect(beforeComplete).toEqual({ beforeToday: 2, todayAllDone: false, streak: 2 });
+
+    const h2Done = makeHabitTask('阅读', '2026-12-01', {
+      logs: {
+        '2026-12-07': 1,
+        '2026-12-08': 1,
+        '2026-12-09': 1,
+      },
+    });
+    const afterComplete = computeAllHabitsStreak([h1, h2Done], today);
+    expect(afterComplete).toEqual({ beforeToday: 2, todayAllDone: true, streak: 3 });
   });
 });
