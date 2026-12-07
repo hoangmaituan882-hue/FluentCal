@@ -64,7 +64,7 @@ function onClick(e: MouseEvent) {
     :aria-label="label"
     :style="{
       '--tcb-size': `${size}px`,
-      '--tcb-accent': accentColor || 'var(--ws-ink)',
+      '--tcb-accent': accentColor || '#108a47',
     }"
     @click="onClick"
   >
@@ -100,8 +100,15 @@ function onClick(e: MouseEvent) {
 }
 
 .tcb-btn:hover {
-  border-color: var(--tcb-accent, var(--ws-ink));
-  background: color-mix(in srgb, var(--tcb-accent, var(--ws-ink)) 8%, transparent);
+  border-color: var(--tcb-accent, #108a47);
+  background: var(--tcb-accent, #108a47);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--tcb-accent, #108a47) 16%, transparent);
+}
+
+.tcb-btn:hover:not(.done) .tcb-path {
+  stroke-dashoffset: 0;
+  opacity: 0.9;
+  transition: stroke-dashoffset 200ms var(--check-ease, cubic-bezier(0.22, 1, 0.36, 1)) 35ms;
 }
 
 .tcb-btn:active {
@@ -115,9 +122,13 @@ function onClick(e: MouseEvent) {
 }
 
 .tcb-btn.done {
-  background: var(--tcb-accent, var(--ws-ink));
-  border-color: var(--tcb-accent, var(--ws-ink));
-  box-shadow: 0 2px 7px color-mix(in srgb, var(--tcb-accent, var(--ws-ink)) 28%, transparent);
+  background: var(--tcb-accent, #108a47);
+  border-color: var(--tcb-accent, #108a47);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--tcb-accent, #108a47) 24%, transparent);
+}
+
+.tcb-btn.done:hover {
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--tcb-accent, #108a47) 18%, transparent);
 }
 
 .tcb-btn.bursting {

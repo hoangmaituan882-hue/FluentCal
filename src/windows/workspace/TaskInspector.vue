@@ -43,6 +43,7 @@ import { doc, groupList } from '@/stores/doc';
 import { clearPendingDraft, notify, setPendingDraft, ui, type EditorPayload } from '../desk/state';
 import RepeatEditor from '../editor/RepeatEditor.vue';
 import ReminderEditor from '../editor/ReminderEditor.vue';
+import HabitPieDial from './HabitPieDial.vue';
 import DepsEditor from '../editor/DepsEditor.vue';
 import PriorityGlyph from './PriorityGlyph.vue';
 import StatusGlyph from './StatusGlyph.vue';
@@ -781,7 +782,15 @@ defineExpose({ requestClose: tryClose });
         <section class="ins-sec">
           <div class="ins-sec-head">
             <span class="ins-sec-label">执行清单</span>
-            <span v-if="chkStats.total" class="ins-chk-ratio">{{ chkStats.done }}/{{ chkStats.total }}</span>
+            <span v-if="chkStats.total" class="ins-chk-ratio">
+              <HabitPieDial
+                :done="chkStats.done"
+                :total="chkStats.total"
+                :size="18"
+                :settled-all-done="chkStats.total > 0 && chkStats.done >= chkStats.total"
+              />
+              <span>{{ chkStats.done }}/{{ chkStats.total }}</span>
+            </span>
           </div>
 
           <div v-if="draft.checklist?.length" class="chk-timeline">
@@ -1342,6 +1351,9 @@ defineExpose({ requestClose: tryClose });
 }
 
 .ins-chk-ratio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--ws-ink-secondary);
@@ -1445,10 +1457,32 @@ defineExpose({ requestClose: tryClose });
   position: relative;
   z-index: 1;
   background: var(--ws-card-bg);
+  transition:
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.34, 1.36, 0.64, 1);
+}
+
+.chk-circle:hover {
+  border-color: #108a47;
+  background: #108a47;
+  color: #ffffff;
+  box-shadow: 0 0 0 4px rgba(16, 138, 71, 0.16);
+}
+
+.chk-circle:active {
+  transform: scale(0.86);
 }
 
 .chk-circle.done {
-  background: var(--ws-ink);
+  border-color: #108a47;
+  background: #108a47;
+  color: #ffffff;
+}
+
+.chk-circle.done:hover {
+  box-shadow: 0 0 0 4px rgba(16, 138, 71, 0.18);
 }
 
 .chk-text-input {
@@ -1462,7 +1496,7 @@ defineExpose({ requestClose: tryClose });
   font: inherit;
   font-size: 13px;
   outline: none;
-  transition: color 140ms ease, background-color 120ms ease;
+  transition: color 180ms ease, opacity 180ms ease, background-color 120ms ease;
 }
 
 .chk-text-input:focus {
@@ -1471,8 +1505,8 @@ defineExpose({ requestClose: tryClose });
 }
 
 .chk-node.done .chk-text-input {
-  text-decoration: line-through;
   color: var(--ws-ink-muted);
+  opacity: 0.72;
 }
 
 .chk-del {

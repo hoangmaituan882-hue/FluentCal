@@ -24,6 +24,7 @@ import { useViewport } from '@/composables/useViewport';
 import { goToday, ui } from '../desk/state';
 import { useSlidingIndicator } from './useSlidingIndicator';
 import MobileCalicoStage from './MobileCalicoStage.vue';
+import HabitPieDial from './HabitPieDial.vue';
 import NumberPop from './NumberPop.vue';
 import TaskCheckButton from './TaskCheckButton.vue';
 import TodayHabitsStrip from './TodayHabitsStrip.vue';
@@ -167,27 +168,40 @@ function onSheetWheel(e: WheelEvent) {
   }
 }
 
-const stripDotColors = computed<Record<ISODate, string[]>>(() => {
+const stripDayTelemetry = computed(() => {
   const start = stripDays.value[0];
   const end = stripDays.value[stripDays.value.length - 1];
-  const map: Record<ISODate, string[]> = {};
+  const colors: Record<ISODate, string[]> = {};
+  const counts: Record<ISODate, { total: number; done: number }> = {};
   for (const t of taskList.value) {
     if (t.countdownOnly || t.subscriptionOnly || t.habitOnly || flexKind(t)) continue;
     const key = t.color || (t.groupId ? doc.groups[t.groupId]?.color : '') || '';
     const hex = key ? taskColor(key, isDark.value).bar : '#E84C3D';
     for (const o of occurrences(t, start, end)) {
-      if (o.done) continue;
       let d = o.start < start ? start : o.start;
       const limit = o.end > end ? end : o.end;
       while (d <= limit) {
-        const arr = (map[d] ??= []);
-        if (arr.length < 3 && !arr.includes(hex)) arr.push(hex);
+        const stat = (counts[d] ??= { total: 0, done: 0 });
+        stat.total++;
+        if (o.done) {
+          stat.done++;
+        } else {
+          const arr = (colors[d] ??= []);
+          if (arr.length < 3 && !arr.includes(hex)) arr.push(hex);
+        }
         d = addDays(d, 1);
       }
     }
   }
-  return map;
+  const allDone: Record<ISODate, boolean> = {};
+  for (const [iso, st] of Object.entries(counts)) {
+    if (st.total > 0 && st.done >= st.total) allDone[iso] = true;
+  }
+  return { colors, allDone };
 });
+
+const stripDotColors = computed(() => stripDayTelemetry.value.colors);
+const stripAllDoneDays = computed(() => stripDayTelemetry.value.allDone);
 
 const dayOccurrences = computed<Occurrence[]>(() => {
   const d = selectedDate.value;
@@ -349,7 +363,34 @@ function shortDateStr(iso: ISODate): string {
   return `${formatMD(iso)} 周${WEEKDAY_SHORT[weekday(iso)]}`;
 }
 
+type StreamFlowItem =
+  | { kind: 'occ'; key: string; occ: Occurrence }
+  | { kind: 'divider'; key: '__wd_done_sep__'; count: number };
+
+const streamItems = computed<StreamFlowItem[]>(() => {
+  const list = filteredOccurrences.value;
+  if (!list.length) return [];
+  if (summaryFilter.value !== 'all') {
+    return list.map((occ) => ({ kind: 'occ', key: occKeyStr(occ), occ }));
+  }
+  const active: Occurrence[] = [];
+  const done: Occurrence[] = [];
+  for (const o of list) {
+    if (o.done) done.push(o);
+    else active.push(o);
+  }
+  const out: StreamFlowItem[] = active.map((occ) => ({ kind: 'occ', key: occKeyStr(occ), occ }));
+  if (done.length > 0) {
+    out.push({ kind: 'divider', key: '__wd_done_sep__', count: done.length });
+    for (const occ of done) {
+      out.push({ kind: 'occ', key: occKeyStr(occ), occ });
+    }
+  }
+  return out;
+});
+
 const completingKeys = ref<Set<string>>(new Set());
+const streamAnnouncement = ref('');
 
 function occKeyStr(occ: Occurrence): string {
   return `${occ.task.id}@${occ.date}`;
@@ -361,8 +402,17 @@ function isVisualDone(occ: Occurrence): boolean {
 
 function toggleOcc(occ: Occurrence) {
   const key = occKeyStr(occ);
+  const reduced =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!occ.done) {
     if (completingKeys.value.has(key)) return;
+    if (reduced) {
+      void setOccurrenceDone(occ.task, occ.date, true);
+      streamAnnouncement.value = `${occ.task.title} 已完成`;
+      return;
+    }
     const next = new Set(completingKeys.value);
     next.add(key);
     completingKeys.value = next;
@@ -371,10 +421,12 @@ function toggleOcc(occ: Occurrence) {
       const after = new Set(completingKeys.value);
       after.delete(key);
       completingKeys.value = after;
-    }, 390);
+      streamAnnouncement.value = `${occ.task.title} 已完成`;
+    }, 140);
     return;
   }
   void setOccurrenceDone(occ.task, occ.date, false);
+  streamAnnouncement.value = `${occ.task.title} 已取消完成`;
 }
 
 function onGlyphClick(occ: Occurrence, e: MouseEvent) {
@@ -534,11 +586,18 @@ onBeforeUnmount(() => {
                 <span class="wd-day-num">{{ parts(d)[2] }}</span>
                 <span class="wd-day-wk">周{{ WEEKDAY_SHORT[weekday(d)] }}</span>
                 <span class="wd-day-dots" aria-hidden="true">
-                  <i
-                    v-for="(hex, idx) in (stripDotColors[d] ?? [])"
-                    :key="idx"
-                    :style="{ background: hex }"
-                  />
+                  <span v-if="stripAllDoneDays[d]" class="wd-day-done-dot">
+                    <svg viewBox="0 0 10 10" fill="none">
+                      <path d="M2.2 5.2 4.2 7.2 7.9 3.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </span>
+                  <template v-else>
+                    <i
+                      v-for="(hex, idx) in (stripDotColors[d] ?? [])"
+                      :key="idx"
+                      :style="{ background: hex }"
+                    />
+                  </template>
                 </span>
               </button>
             </div>
@@ -550,7 +609,13 @@ onBeforeUnmount(() => {
                   <div class="wd-sum-dialogue-wrap">
                     <strong class="wd-sum-dialogue">{{ summaryDialogue }}</strong>
                     <span v-if="summaryStats.totalCount > 0" class="wd-sum-progress tabular">
-                      已完成 <NumberPop :value="summaryStats.doneCount" />/{{ summaryStats.totalCount }}
+                      <HabitPieDial
+                        :done="summaryStats.doneCount"
+                        :total="summaryStats.totalCount"
+                        :size="16"
+                        :settled-all-done="summaryStats.totalCount > 0 && summaryStats.openTotal === 0"
+                      />
+                      <span><NumberPop :value="summaryStats.doneCount" />/{{ summaryStats.totalCount }}</span>
                     </span>
                   </div>
                   <button
@@ -657,94 +722,98 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- Unified Chronological Stream + Directional Day Carousel + FLIP Reflow -->
+            <p class="wd-sr-only" role="status">{{ streamAnnouncement }}</p>
             <Transition :name="daySlideDir === 'next' ? 't-day-next' : 't-day-prev'" mode="out-in">
               <div :key="selectedDate" class="wd-stream">
-                <TransitionGroup v-if="filteredOccurrences.length" name="t-list" tag="div" class="wd-stream-list">
-                  <div
-                    v-for="occ in filteredOccurrences"
-                    :key="`${occ.task.id}@${occ.date}`"
-                    class="wd-item-block"
-                    :class="{
-                      done: isVisualDone(occ),
-                      dragging: workspaceDrag.active && workspaceDrag.taskId === occ.task.id,
-                    }"
-                    :draggable="!occ.task.repeat"
-                    @dragstart="startTaskDrag(occ.task, $event, 'daily')"
-                    @dragend="endTaskDrag"
-                  >
-                    <div
-                      class="wd-row"
-                      @click="emit('openTask', occ.task.id, occ.date)"
-                      @contextmenu.prevent="openDayTaskMenu(occ.task, occ.date, $event)"
-                    >
-                      <!-- Left Semantic Glyph: transitions.dev Checkbox Check / Event Dot -->
-                      <TaskCheckButton
-                        v-if="occGlyphVariant(occ) !== 'event'"
-                        :checked="isVisualDone(occ)"
-                        :in-progress="occGlyphVariant(occ) === 'progress'"
-                        :accent-color="occGlyphVariant(occ) === 'important' ? '#F59E0B' : occDotColor(occ)"
-                        :size="19"
-                        :label="occ.done ? '取消完成' : '标记完成'"
-                        @toggle="onGlyphClick(occ, $event)"
-                        @contextmenu="onGlyphContext(occ, $event)"
-                      />
+                <TransitionGroup v-if="streamItems.length" name="wd-flow" tag="div" class="wd-stream-list">
+                  <template v-for="item in streamItems" :key="item.key">
+                    <div v-if="item.kind === 'divider'" class="wd-done-sep">
+                      <span class="wd-done-label tabular">已完成 ({{ item.count }})</span>
+                    </div>
 
-                      <button
-                        v-else
-                        type="button"
-                        class="wd-event-dot-btn"
-                        title="点击标记完成"
-                        @click.stop="toggleOcc(occ)"
+                    <div
+                      v-else
+                      class="wd-item-block"
+                      :class="{
+                        done: isVisualDone(item.occ),
+                        dragging: workspaceDrag.active && workspaceDrag.taskId === item.occ.task.id,
+                      }"
+                      :draggable="!item.occ.task.repeat"
+                      @dragstart="startTaskDrag(item.occ.task, $event, 'daily')"
+                      @dragend="endTaskDrag"
+                    >
+                      <div
+                        class="wd-row"
+                        @click="emit('openTask', item.occ.task.id, item.occ.date)"
+                        @contextmenu.prevent="openDayTaskMenu(item.occ.task, item.occ.date, $event)"
                       >
-                        <span class="wd-event-dot" :style="{ background: occDotColor(occ) }" />
-                      </button>
+                        <!-- Left Semantic Glyph: Hover-Halo Checkbox Check / Event Dot -->
+                        <TaskCheckButton
+                          v-if="occGlyphVariant(item.occ) !== 'event'"
+                          :checked="isVisualDone(item.occ)"
+                          :in-progress="occGlyphVariant(item.occ) === 'progress'"
+                          :accent-color="isVisualDone(item.occ) ? (isDark ? '#17A354' : '#108A47') : occGlyphVariant(item.occ) === 'important' ? '#F59E0B' : '#108A47'"
+                          :size="20"
+                          :label="item.occ.done ? '取消完成' : '标记完成'"
+                          @toggle="onGlyphClick(item.occ, $event)"
+                          @contextmenu="onGlyphContext(item.occ, $event)"
+                        />
 
-                      <!-- Content Column -->
-                      <div class="wd-row-content">
-                        <div class="wd-row-title">
-                          <span class="t-strike-text" :class="{ 'is-struck': isVisualDone(occ) }">
-                            {{ occ.task.title }}
-                          </span>
+                        <button
+                          v-else
+                          type="button"
+                          class="wd-event-dot-btn"
+                          title="标记完成"
+                          @click.stop="toggleOcc(item.occ)"
+                        >
+                          <span class="wd-event-dot" :style="{ background: occDotColor(item.occ) }" />
+                        </button>
+
+                        <!-- Content Column -->
+                        <div class="wd-row-content">
+                          <div class="wd-row-title">
+                            <span>{{ item.occ.task.title }}</span>
+                          </div>
+                          <div class="wd-row-meta">
+                            <FIcon v-if="item.occ.task.repeat" name="flame" :size="11" class="wd-meta-ico" />
+                            <span class="wd-meta-date">{{ shortDateStr(item.occ.date) }}</span>
+                            <span v-if="item.occ.task.time" class="wd-meta-time" :class="{ muted: occGlyphVariant(item.occ) === 'event' || isVisualDone(item.occ) }">
+                              {{ item.occ.task.time }}
+                            </span>
+                            <span
+                              v-if="groupPill(item.occ.task)"
+                              class="wd-meta-tag"
+                              :style="{ background: groupPill(item.occ.task)!.bg, color: groupPill(item.occ.task)!.color }"
+                            >
+                              {{ groupPill(item.occ.task)!.name }}
+                            </span>
+                          </div>
                         </div>
-                        <div class="wd-row-meta">
-                          <FIcon v-if="occ.task.repeat" name="flame" :size="11" class="wd-meta-ico" />
-                          <span class="wd-meta-date">{{ shortDateStr(occ.date) }}</span>
-                          <span v-if="occ.task.time" class="wd-meta-time" :class="{ muted: occGlyphVariant(occ) === 'event' }">
-                            {{ occ.task.time }}
+                      </div>
+
+                      <!-- Woday Inline Attached Note / Checklist Branch -->
+                      <div
+                        v-if="attachedNotePreview(item.occ.task)"
+                        class="wd-note-branch"
+                        @click="emit('openTask', item.occ.task.id, item.occ.date)"
+                      >
+                        <span class="wd-branch-line" aria-hidden="true" />
+                        <div class="wd-note-card">
+                          <span class="wd-note-ico">
+                            <FIcon name="note" :size="14" />
                           </span>
-                          <span
-                            v-if="groupPill(occ.task)"
-                            class="wd-meta-tag"
-                            :style="{ background: groupPill(occ.task)!.bg, color: groupPill(occ.task)!.color }"
-                          >
-                            {{ groupPill(occ.task)!.name }}
-                          </span>
+                          <div class="wd-note-copy">
+                            <div class="wd-note-title">{{ attachedNotePreview(item.occ.task)!.title }}</div>
+                            <div class="wd-note-sub">{{ attachedNotePreview(item.occ.task)!.meta }}</div>
+                          </div>
                         </div>
                       </div>
                     </div>
-
-                    <!-- Woday Inline Attached Note / Checklist Branch ('└─ Notes stay with meetings') -->
-                    <div
-                      v-if="attachedNotePreview(occ.task)"
-                      class="wd-note-branch"
-                      @click="emit('openTask', occ.task.id, occ.date)"
-                    >
-                      <span class="wd-branch-line" aria-hidden="true" />
-                      <div class="wd-note-card">
-                        <span class="wd-note-ico">
-                          <FIcon name="note" :size="14" />
-                        </span>
-                        <div class="wd-note-copy">
-                          <div class="wd-note-title">{{ attachedNotePreview(occ.task)!.title }}</div>
-                          <div class="wd-note-sub">{{ attachedNotePreview(occ.task)!.meta }}</div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                  </template>
                 </TransitionGroup>
 
                 <div v-else class="wd-empty-stream">
-                  <p>{{ summaryFilter === 'all' ? '这一天还没有安排事项，直接在下方输入，或从右侧收集箱拖入。' : '当前筛选下没有匹配的事项。' }}</p>
+                  <p>{{ summaryFilter === 'all' ? '今日无安排' : '暂无匹配项' }}</p>
                 </div>
 
                 <!-- Quiet Inline Composer at Bottom of Stream -->
@@ -1031,7 +1100,7 @@ onBeforeUnmount(() => {
 
 .wd-sum-dialogue-wrap {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
@@ -1046,9 +1115,13 @@ onBeforeUnmount(() => {
 }
 
 .wd-sum-progress {
-  padding: 1px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 4px;
   border-radius: 999px;
   background: var(--ws-stone-pill);
+  --hpd-gap: var(--ws-stone-pill);
   color: var(--ws-ink-secondary);
   font-size: 11px;
   font-weight: 700;
@@ -1264,11 +1337,86 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
+.wd-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.wd-day-done-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #108a47;
+  color: #ffffff;
+  display: inline-grid;
+  place-items: center;
+}
+
+.wd-day-done-dot svg {
+  width: 8px;
+  height: 8px;
+  display: block;
+}
+
 /* Unified Chronological Stream */
 .wd-stream {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.wd-stream-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wd-done-sep {
+  display: flex;
+  align-items: center;
+  padding: 12px 10px 4px;
+  margin-top: 6px;
+  border-top: 1px solid var(--ws-hairline);
+}
+
+.wd-stream-list > .wd-done-sep:first-child {
+  margin-top: 0;
+  padding-top: 8px;
+}
+
+.wd-done-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ws-ink-muted);
+}
+
+.wd-flow-move {
+  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wd-flow-enter-active {
+  transition:
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wd-flow-leave-active {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 180ms ease;
+}
+
+.wd-flow-enter-from,
+.wd-flow-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
 }
 
 .wd-item-block {
@@ -1283,7 +1431,7 @@ onBeforeUnmount(() => {
   padding: 9px 10px;
   border-radius: 11px;
   cursor: pointer;
-  transition: background-color 130ms ease;
+  transition: background-color 140ms ease, opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .wd-row:hover {
@@ -1292,7 +1440,24 @@ onBeforeUnmount(() => {
 
 .wd-item-block.done .wd-row-title {
   color: var(--ws-ink-muted);
-  text-decoration: line-through;
+  font-weight: 480;
+  opacity: 0.78;
+}
+
+.wd-item-block.done .wd-row-meta {
+  opacity: 0.65;
+}
+
+.wd-item-block.done .wd-note-branch {
+  opacity: 0.62;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wd-flow-move,
+  .wd-flow-enter-active,
+  .wd-flow-leave-active {
+    transition: none !important;
+  }
 }
 
 .wd-row-content {
