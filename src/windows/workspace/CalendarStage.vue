@@ -6,14 +6,13 @@ import { toggleFilter } from '@/lib/filter';
 import { isDark } from '@/composables/theme';
 import { now } from '@/composables/now';
 import { useViewport } from '@/composables/useViewport';
-import { doc, groupList, taskList } from '@/stores/doc';
+import { doc, groupList, patchSettings, taskList } from '@/stores/doc';
 import type { ISODate } from '@/types';
 import { goToday, page, spotlightGroups, ui, viewTitle } from '../desk/state';
 import YearMonthPicker from '../desk/YearMonthPicker.vue';
-import DayView from '../desk/DayView.vue';
-import MultiDayView from '../desk/MultiDayView.vue';
 import MonthView from '../desk/MonthView.vue';
 import CountdownBar from '../desk/CountdownBar.vue';
+import DesktopCalendarTimeline from './DesktopCalendarTimeline.vue';
 import MobileCalicoTimeline from './MobileCalicoTimeline.vue';
 
 type CalSubView = 'day' | 'multiday' | 'month' | 'weeks';
@@ -38,6 +37,13 @@ const { isPhone, isTouch } = useViewport();
 const useMobileTimeline = computed(
   () => isPhone.value && (props.calView === 'day' || props.calView === 'multiday'),
 );
+const useDesktopTimeline = computed(
+  () => !isPhone.value && (props.calView === 'day' || props.calView === 'multiday'),
+);
+const useGridPanHost = computed(
+  () => !isPhone.value && (props.calView === 'month' || props.calView === 'weeks'),
+);
+const desktopTimelineRef = ref<InstanceType<typeof DesktopCalendarTimeline> | null>(null);
 const calTitleRef = ref<HTMLElement | null>(null);
 const ymOpen = ref(false);
 
@@ -48,7 +54,130 @@ const CAL_LABELS: Record<CalSubView, string> = {
   month: '月视图',
 };
 
+const activeViewLabel = computed(() => {
+  if (useDesktopTimeline.value && props.calView === 'multiday') {
+    return `多日视图 · ${ui.multidaySpan}天`;
+  }
+  return CAL_LABELS[props.calView];
+});
+
 const calTitle = computed(() => viewTitle());
+
+function onSyncCalView(next: 'day' | 'multiday') {
+  if (next !== props.calView) {
+    emit('update:calView', next);
+  }
+}
+
+function handleTodayClick() {
+  if (useDesktopTimeline.value && desktopTimelineRef.value) {
+    desktopTimelineRef.value.jumpToday();
+    return;
+  }
+  goToday();
+}
+
+function handlePageClick(delta: -1 | 1) {
+  if (useDesktopTimeline.value && desktopTimelineRef.value) {
+    desktopTimelineRef.value.stepPage(delta);
+    return;
+  }
+  page(delta);
+}
+
+// Middle-mouse drag panning & Ctrl+Wheel week-count zoom for Desktop Month / Weeks views
+const gridPanActive = ref(false);
+const gridPanOffsetY = ref(0);
+const gridHudText = ref('');
+let gridHudTimer: ReturnType<typeof setTimeout> | undefined;
+let gridWheelLockUntil = 0;
+let cleanupGridPan: (() => void) | null = null;
+
+function showGridHud(text: string, autoHideMs = 850) {
+  gridHudText.value = text;
+  if (gridHudTimer) clearTimeout(gridHudTimer);
+  if (autoHideMs > 0) {
+    gridHudTimer = setTimeout(() => {
+      gridHudText.value = '';
+    }, autoHideMs);
+  }
+}
+
+function onGridFrameMouseDown(e: MouseEvent) {
+  if (useGridPanHost.value && e.button === 1) {
+    e.preventDefault();
+  }
+}
+
+function onGridFrameAuxClick(e: MouseEvent) {
+  if (useGridPanHost.value && e.button === 1) {
+    e.preventDefault();
+  }
+}
+
+function onGridFramePointerDown(e: PointerEvent) {
+  if (!useGridPanHost.value || e.button !== 1) return;
+  e.preventDefault();
+  e.stopPropagation();
+
+  const pointerId = e.pointerId;
+  let anchorY = e.clientY;
+  const stepPx = props.calView === 'weeks' ? 68 : 84;
+  gridPanActive.value = true;
+  gridPanOffsetY.value = 0;
+
+  const onMove = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return;
+    let dy = ev.clientY - anchorY;
+    while (Math.abs(dy) >= stepPx) {
+      const dir = dy < 0 ? 1 : -1;
+      page(dir);
+      anchorY += dy < 0 ? -stepPx : stepPx;
+      dy = ev.clientY - anchorY;
+    }
+    gridPanOffsetY.value = Math.max(-28, Math.min(28, dy * 0.34));
+    showGridHud(viewTitle(), 0);
+  };
+
+  const cleanup = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    cleanupGridPan = null;
+    gridPanActive.value = false;
+    gridPanOffsetY.value = 0;
+    if (gridHudTimer) clearTimeout(gridHudTimer);
+    gridHudTimer = setTimeout(() => {
+      gridHudText.value = '';
+    }, 620);
+  };
+
+  const onUp = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return;
+    cleanup();
+  };
+
+  cleanupGridPan?.();
+  cleanupGridPan = cleanup;
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+}
+
+function onGridFrameWheel(e: WheelEvent) {
+  if (!useGridPanHost.value || props.calView !== 'weeks') return;
+  if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
+  e.preventDefault();
+  const nowTs = performance.now();
+  if (nowTs < gridWheelLockUntil || Math.abs(e.deltaY) < 4) return;
+  const cur = doc.settings.calendar.weeksRows;
+  const next = Math.max(2, Math.min(10, cur + (e.deltaY > 0 ? 1 : -1)));
+  if (next !== cur) {
+    void patchSettings({ calendar: { weeksRows: next } });
+    showGridHud(`${next} 周`, 900);
+    gridWheelLockUntil = nowTs + 190;
+  }
+}
 
 function openCalViewMenu(e: MouseEvent) {
   const anchor = e.currentTarget as HTMLElement;
@@ -86,6 +215,8 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  cleanupGridPan?.();
+  if (gridHudTimer) clearTimeout(gridHudTimer);
   ui.activeView = '';
   ui.hoverGroup = null;
   ui.spotlightGroups = [];
@@ -161,29 +292,57 @@ function clearSpotlight() {
 
       <div class="wch-right">
         <button type="button" class="wch-pill" @click="openCalViewMenu">
-          <span>{{ CAL_LABELS[calView] }}</span>
+          <span>{{ activeViewLabel }}</span>
           <FIcon name="chevronDown" :size="11" />
         </button>
-        <button type="button" class="wch-pill" @click="goToday()">今天</button>
-        <button type="button" class="wch-circle" title="上一页" aria-label="上一页" @click="page(-1)">
+        <button type="button" class="wch-pill" @click="handleTodayClick">今天</button>
+        <button type="button" class="wch-circle" title="上一页" aria-label="上一页" @click="handlePageClick(-1)">
           <FIcon name="chevronLeft" :size="13" />
         </button>
-        <button type="button" class="wch-circle" title="下一页" aria-label="下一页" @click="page(1)">
+        <button type="button" class="wch-circle" title="下一页" aria-label="下一页" @click="handlePageClick(1)">
           <FIcon name="chevronRight" :size="13" />
         </button>
       </div>
     </header>
 
-    <div class="ws-card-frame ws-cal-frame" :class="{ 'calico-tl-host': useMobileTimeline }">
+    <div
+      class="ws-card-frame ws-cal-frame"
+      :class="{
+        'calico-tl-host': useMobileTimeline || useDesktopTimeline,
+        'grid-pan-active': gridPanActive,
+      }"
+      @mousedown="onGridFrameMouseDown"
+      @auxclick="onGridFrameAuxClick"
+      @pointerdown="onGridFramePointerDown"
+      @wheel="onGridFrameWheel"
+    >
+      <Transition name="grid-hud">
+        <div v-if="useGridPanHost && gridHudText" class="ws-grid-hud" role="status" aria-live="polite">
+          {{ gridHudText }}
+        </div>
+      </Transition>
+
       <MobileCalicoTimeline
         v-if="useMobileTimeline"
         :initial-days="calView === 'day' ? 1 : 3"
         @open-task="(id, date) => emit('openTask', id, date)"
         @dock-compact="(v) => emit('dockCompact', v)"
       />
-      <DayView v-else-if="calView === 'day'" />
-      <MultiDayView v-else-if="calView === 'multiday'" />
-      <MonthView v-else :mode="calView === 'weeks' ? 'weeks' : 'month'" />
+      <DesktopCalendarTimeline
+        v-else-if="useDesktopTimeline"
+        ref="desktopTimelineRef"
+        :cal-view="calView === 'day' ? 'day' : 'multiday'"
+        @sync-cal-view="onSyncCalView"
+        @open-task="(id, date) => emit('openTask', id, date)"
+      />
+      <div
+        v-else
+        class="ws-grid-pan-wrap"
+        :class="{ panning: gridPanActive }"
+        :style="gridPanOffsetY !== 0 ? { transform: `translate3d(0, ${gridPanOffsetY.toFixed(1)}px, 0)` } : undefined"
+      >
+        <MonthView :mode="calView === 'weeks' ? 'weeks' : 'month'" />
+      </div>
       <CountdownBar v-if="calView === 'month' || calView === 'weeks'" />
     </div>
 
@@ -245,6 +404,63 @@ function clearSpotlight() {
 
 .ws-cal-frame {
   padding-bottom: 10px;
+  position: relative;
+}
+
+.ws-cal-frame.calico-tl-host {
+  padding-bottom: 0;
+}
+
+.ws-cal-frame.grid-pan-active,
+.ws-cal-frame.grid-pan-active * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+.ws-grid-pan-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ws-grid-pan-wrap {
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+.ws-grid-pan-wrap.panning {
+  transition: none;
+  will-change: transform;
+}
+
+.ws-grid-hud {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  z-index: 35;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(20, 22, 27, 0.9);
+  color: #ffffff;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.grid-hud-enter-active,
+.grid-hud-leave-active {
+  transition: opacity 140ms ease;
+}
+.grid-hud-enter-from,
+.grid-hud-leave-to {
+  opacity: 0;
 }
 
 /* Woday Minimalist Calendar Header */
@@ -611,6 +827,11 @@ function clearSpotlight() {
 
 <style>
 /* Unscoped Dark-Mode Floating Filter Pill & Soft Pastel Full-Color Blocks for Workspace Calendar */
+html[data-ws-theme='dark'] .ws-cal-stage .ws-grid-hud {
+  background: rgba(242, 240, 235, 0.94);
+  color: #141518;
+}
+
 html[data-ws-theme='dark'] .ws-cal-stage .cal-filter-float {
   background: rgba(23, 24, 28, 0.92);
   border-color: rgba(255, 255, 255, 0.1);
