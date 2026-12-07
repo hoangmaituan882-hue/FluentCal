@@ -64,7 +64,6 @@ import {
   consumeDayPanShift,
   desktopHeaderTier,
   desktopHourLabelStep,
-  formatDensityLabel,
   normalizeWheelDelta,
   shouldClusterDesktop,
   showDesktopFineTicks,
@@ -380,31 +379,12 @@ function headerMeta(d: ISODate): { wd: string; num: number; month: number; tag: 
   return { wd: WEEKDAY_SHORT[wdIdx], num: dayNum, month: m, tag, isRest, count };
 }
 
-// ---------------------------------------------------------------- HUD Badge & Inline Popovers
-
-const hudText = ref('');
-const hudKind = ref<'days' | 'density' | 'pan'>('days');
-let hudTimer: ReturnType<typeof setTimeout> | undefined;
-
-function showHud(text: string, kind: 'days' | 'density' | 'pan', autoHideMs = 950) {
-  hudText.value = text;
-  hudKind.value = kind;
-  if (hudTimer) clearTimeout(hudTimer);
-  if (autoHideMs > 0) {
-    hudTimer = setTimeout(() => {
-      hudText.value = '';
-    }, autoHideMs);
-  }
-}
+// ---------------------------------------------------------------- Inline Popovers
 
 const openPopover = ref<'none' | 'days' | 'density' | 'help'>('none');
 
 function togglePopover(kind: 'days' | 'density' | 'help') {
   openPopover.value = openPopover.value === kind ? 'none' : kind;
-  if (openPopover.value !== 'none') {
-    hudText.value = '';
-    if (hudTimer) clearTimeout(hudTimer);
-  }
 }
 
 // ---------------------------------------------------------------- Active Drag State (Event Move / Resize / Create)
@@ -820,7 +800,6 @@ function zoomIntoActiveCluster() {
 
   targetDays.value = desiredDays;
   targetHourHeight.value = Math.max(68, targetHourHeight.value);
-  showHud(`${desiredDays} 天 · 展开详情`, 'days', 950);
 
   const sc = scrollRef.value;
   if (sc) {
@@ -943,14 +922,6 @@ function stepPhysics(ts: number) {
     panOffsetPx.value = 0;
     if (shift !== 0) {
       shiftViewportStart(shift);
-      if (hudText.value && hudKind.value === 'pan') {
-        const dates = visibleDates.value;
-        if (dates.length) {
-          hudText.value = dates.length === 1
-            ? formatMD(dates[0])
-            : `${formatMD(dates[0])} – ${formatMD(dates[dates.length - 1])}`;
-        }
-      }
     }
   }
 
@@ -996,7 +967,6 @@ function animateToDayCount(nextDays: number, reanchorToSelected = false) {
     viewportStartDate.value = initialStartFor(ui.selected || now.value, clamped);
   }
   targetDays.value = clamped;
-  showHud(`${clamped} 天`, 'days', 850);
 
   if (reduceMotion.value) {
     continuousDays.value = clamped;
@@ -1016,7 +986,6 @@ function animateToHourHeight(nextH: number, anchorViewportY?: number) {
     zoomAnchorViewportY = py;
   }
   targetHourHeight.value = clamped;
-  showHud(formatDensityLabel(clamped), 'density', 900);
 
   if (reduceMotion.value) {
     hourHeight.value = clamped;
@@ -1044,7 +1013,6 @@ function stepDensity(delta: -1 | 1) {
 function resetZoom() {
   animateToHourHeight(DESKTOP_DEFAULT_HOUR_H);
   animateToDayCount(props.calView === 'day' ? 1 : DESKTOP_DEFAULT_DAYS, false);
-  showHud('已重置缩放', 'density', 900);
 }
 
 function stepPage(delta: number) {
@@ -1161,13 +1129,6 @@ function startFreePan(e: PointerEvent) {
       }
       panOffsetPx.value = remainderPx;
     }
-
-    const dates = visibleDates.value;
-    if (dates.length) {
-      const first = formatMD(dates[0]);
-      const last = formatMD(dates[dates.length - 1]);
-      showHud(dates.length === 1 ? first : `${first} – ${last}`, 'pan', 0);
-    }
   };
 
   const finish = (cancelled: boolean) => {
@@ -1202,10 +1163,6 @@ function startFreePan(e: PointerEvent) {
       inertiaVelY = cancelled ? 0 : clamp(-panVelY, -2400, 2400);
       startPhysicsLoop();
     }
-    if (hudTimer) clearTimeout(hudTimer);
-    hudTimer = setTimeout(() => {
-      hudText.value = '';
-    }, 620);
   };
 
   const onUp = (ev: PointerEvent) => {
@@ -1248,7 +1205,6 @@ function scheduleHorizontalSettle(delayMs = 170) {
     targetDays.value = snapped;
     const nextColW = Math.max(38, trackWidth.value / snapped);
     const snapShift = Math.round(-panOffsetPx.value / nextColW);
-    showHud(`${snapped} 天`, 'days', 720);
 
     if (reduceMotion.value) {
       continuousDays.value = snapped;
@@ -1292,10 +1248,6 @@ function applyHorizontalZoomDelta(rawDelta: number, deltaMode: number, clientX: 
   continuousDays.value = newDays;
   panOffsetPx.value = nextPanOffsetPx;
   isTransforming.value = true;
-
-  const rounded = snapDesktopDays(newDays);
-  const suffix = newDays <= DESKTOP_MIN_DAYS + 0.01 ? ' · 单日' : newDays >= DESKTOP_MAX_DAYS - 0.01 ? ' · 最大' : '';
-  showHud(`${rounded} 天${suffix}`, 'days', 0);
   scheduleHorizontalSettle(175);
 }
 
@@ -1325,7 +1277,6 @@ function applyVerticalZoomDelta(deltaY: number, deltaMode: number, clientY: numb
     startPhysicsLoop();
   }
 
-  showHud(formatDensityLabel(nextH), 'density', 950);
   if (wheelVerticalIdleTimer) clearTimeout(wheelVerticalIdleTimer);
   wheelVerticalIdleTimer = setTimeout(() => {
     if (!physicsRaf && activeInteraction.value === 'none') {
@@ -1382,11 +1333,6 @@ function onCalendarWheel(e: WheelEvent, zone: 'head' | 'body' | 'axis') {
     }
     panOffsetPx.value = remainderPx;
     isTransforming.value = true;
-
-    const dates = visibleDates.value;
-    if (dates.length) {
-      showHud(dates.length === 1 ? formatMD(dates[0]) : `${formatMD(dates[0])} – ${formatMD(dates[dates.length - 1])}`, 'pan', 0);
-    }
     scheduleHorizontalSettle(150);
   }
 }
@@ -1479,7 +1425,6 @@ function onTouchMove(e: TouchEvent) {
       if (dayDelta !== 0) shiftViewportStart(dayDelta);
       continuousDays.value = nextDays;
       panOffsetPx.value = nextPanOffsetPx;
-      showHud(`${snapDesktopDays(nextDays)} 天`, 'days', 0);
     } else {
       const nextH = computeDesktopPinchedHourHeight(pinchStartHourH, pinchStartDy, curDy);
       hourHeight.value = nextH;
@@ -1489,7 +1434,6 @@ function onTouchMove(e: TouchEvent) {
         const maxS = Math.max(0, 24 * nextH - sc.clientHeight + 70);
         sc.scrollTop = clamp((pinchAnchorMin / 60) * nextH - pinchAnchorOffsetY, 0, maxS);
       }
-      showHud(formatDensityLabel(targetHourHeight.value), 'density', 0);
     }
     return;
   }
@@ -1534,7 +1478,6 @@ function onTouchEnd(e: TouchEvent) {
       targetDays.value = snapped;
       const nextColW = Math.max(38, trackWidth.value / snapped);
       const snapShift = Math.round(-panOffsetPx.value / nextColW);
-      showHud(`${snapped} 天`, 'days', 720);
       if (reduceMotion.value) {
         continuousDays.value = snapped;
         panOffsetPx.value = 0;
@@ -1549,7 +1492,6 @@ function onTouchEnd(e: TouchEvent) {
       targetHourHeight.value = clamp(hourHeight.value, DESKTOP_MIN_HOUR_H, DESKTOP_MAX_HOUR_H);
       zoomAnchorMin = pinchAnchorMin;
       zoomAnchorViewportY = pinchAnchorOffsetY;
-      showHud(formatDensityLabel(targetHourHeight.value), 'density', 720);
       if (reduceMotion.value) {
         hourHeight.value = targetHourHeight.value;
         isTransforming.value = false;
@@ -1613,7 +1555,6 @@ function onDaysPillPointerDown(e: PointerEvent) {
     }
     const next = clamp(startDays + dx / 22, DESKTOP_MIN_DAYS, DESKTOP_MAX_DAYS);
     continuousDays.value = next;
-    showHud(`${snapDesktopDays(next)} 天`, 'days', 0);
   };
 
   const cleanup = () => {
@@ -1667,7 +1608,6 @@ function onDensityPillPointerDown(e: PointerEvent) {
       const maxS = Math.max(0, 24 * nextH - sc.clientHeight + 70);
       sc.scrollTop = clamp((anchorMin / 60) * nextH - anchorY, 0, maxS);
     }
-    showHud(formatDensityLabel(nextH), 'density', 0);
   };
 
   const cleanup = () => {
@@ -1685,7 +1625,6 @@ function onDensityPillPointerDown(e: PointerEvent) {
     }
     activeInteraction.value = 'none';
     isTransforming.value = false;
-    showHud(formatDensityLabel(hourHeight.value), 'density', 700);
   };
 
   window.addEventListener('pointermove', onMove);
@@ -2611,7 +2550,6 @@ onBeforeUnmount(() => {
   cleanupActiveDrag?.();
   cleanupPanListeners?.();
   stopAutoScroll();
-  if (hudTimer) clearTimeout(hudTimer);
   if (wheelHorizontalSnapTimer) clearTimeout(wheelHorizontalSnapTimer);
   if (wheelVerticalIdleTimer) clearTimeout(wheelVerticalIdleTimer);
   if (nowTimer) clearInterval(nowTimer);
@@ -2970,14 +2908,6 @@ onBeforeUnmount(() => {
         </div>
       </Transition>
 
-      <!-- Unified Calico Floating Zoom / Pan HUD Pill -->
-      <Transition name="dt-hud">
-        <div v-if="hudText" class="dt-zoom-hud" :class="`kind-${hudKind}`" role="status" aria-live="polite">
-          <span class="dt-hud-dot" aria-hidden="true" />
-          <span>{{ hudText }}</span>
-        </div>
-      </Transition>
-
       <div
         ref="scrollRef"
         class="dt-scroll"
@@ -3302,8 +3232,6 @@ onBeforeUnmount(() => {
   --dt-cluster-border: rgba(43, 40, 37, 0.09);
   --dt-float-bg: rgba(255, 253, 249, 0.94);
   --dt-float-border: rgba(43, 40, 37, 0.09);
-  --dt-hud-bg: rgba(20, 22, 27, 0.9);
-  --dt-hud-ink: #ffffff;
 
   flex: 1;
   min-height: 0;
@@ -3904,42 +3832,6 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   flex-direction: column;
-}
-
-.dt-zoom-hud {
-  position: absolute;
-  top: 10px;
-  right: 18px;
-  z-index: 20;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 999px;
-  background: var(--dt-hud-bg);
-  color: var(--dt-hud-ink);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 6px 18px rgba(15, 18, 26, 0.22);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  font-weight: 680;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-
-.dt-hud-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--dt-coral);
-}
-
-.dt-zoom-hud.kind-density .dt-hud-dot {
-  background: #38bdf8;
-}
-
-.dt-zoom-hud.kind-pan .dt-hud-dot {
-  background: #34d399;
 }
 
 .dt-hud-enter-active,
@@ -4728,8 +4620,6 @@ html[data-ws-theme='dark'] .dt-root {
   --dt-cluster-border: rgba(255, 255, 255, 0.12);
   --dt-float-bg: rgba(24, 26, 32, 0.94);
   --dt-float-border: rgba(255, 255, 255, 0.11);
-  --dt-hud-bg: rgba(242, 240, 235, 0.94);
-  --dt-hud-ink: #141518;
 }
 
 html[data-ws-theme='dark'] .dt-root .dt-event.cluster .dt-cap-badge {

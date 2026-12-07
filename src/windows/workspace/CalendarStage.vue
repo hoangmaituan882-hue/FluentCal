@@ -88,20 +88,8 @@ function handlePageClick(delta: -1 | 1) {
 // Middle-mouse drag panning & Ctrl+Wheel week-count zoom for Desktop Month / Weeks views
 const gridPanActive = ref(false);
 const gridPanOffsetY = ref(0);
-const gridHudText = ref('');
-let gridHudTimer: ReturnType<typeof setTimeout> | undefined;
 let gridWheelLockUntil = 0;
 let cleanupGridPan: (() => void) | null = null;
-
-function showGridHud(text: string, autoHideMs = 850) {
-  gridHudText.value = text;
-  if (gridHudTimer) clearTimeout(gridHudTimer);
-  if (autoHideMs > 0) {
-    gridHudTimer = setTimeout(() => {
-      gridHudText.value = '';
-    }, autoHideMs);
-  }
-}
 
 function onGridFrameMouseDown(e: MouseEvent) {
   if (useGridPanHost.value && e.button === 1) {
@@ -136,7 +124,6 @@ function onGridFramePointerDown(e: PointerEvent) {
       dy = ev.clientY - anchorY;
     }
     gridPanOffsetY.value = Math.max(-28, Math.min(28, dy * 0.34));
-    showGridHud(viewTitle(), 0);
   };
 
   const cleanup = () => {
@@ -146,10 +133,6 @@ function onGridFramePointerDown(e: PointerEvent) {
     cleanupGridPan = null;
     gridPanActive.value = false;
     gridPanOffsetY.value = 0;
-    if (gridHudTimer) clearTimeout(gridHudTimer);
-    gridHudTimer = setTimeout(() => {
-      gridHudText.value = '';
-    }, 620);
   };
 
   const onUp = (ev: PointerEvent) => {
@@ -174,7 +157,6 @@ function onGridFrameWheel(e: WheelEvent) {
   const next = Math.max(2, Math.min(10, cur + (e.deltaY > 0 ? 1 : -1)));
   if (next !== cur) {
     void patchSettings({ calendar: { weeksRows: next } });
-    showGridHud(`${next} 周`, 900);
     gridWheelLockUntil = nowTs + 190;
   }
 }
@@ -216,7 +198,6 @@ watch(
 
 onBeforeUnmount(() => {
   cleanupGridPan?.();
-  if (gridHudTimer) clearTimeout(gridHudTimer);
   ui.activeView = '';
   ui.hoverGroup = null;
   ui.spotlightGroups = [];
@@ -316,12 +297,6 @@ function clearSpotlight() {
       @pointerdown="onGridFramePointerDown"
       @wheel="onGridFrameWheel"
     >
-      <Transition name="grid-hud">
-        <div v-if="useGridPanHost && gridHudText" class="ws-grid-hud" role="status" aria-live="polite">
-          {{ gridHudText }}
-        </div>
-      </Transition>
-
       <MobileCalicoTimeline
         v-if="useMobileTimeline"
         :initial-days="calView === 'day' ? 1 : 3"
@@ -432,35 +407,6 @@ function clearSpotlight() {
 .ws-grid-pan-wrap.panning {
   transition: none;
   will-change: transform;
-}
-
-.ws-grid-hud {
-  position: absolute;
-  top: 10px;
-  right: 16px;
-  z-index: 35;
-  height: 26px;
-  padding: 0 11px;
-  border-radius: 999px;
-  background: rgba(20, 22, 27, 0.9);
-  color: #ffffff;
-  backdrop-filter: blur(12px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
-  display: inline-flex;
-  align-items: center;
-  font-size: 11.5px;
-  font-weight: 680;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-
-.grid-hud-enter-active,
-.grid-hud-leave-active {
-  transition: opacity 140ms ease;
-}
-.grid-hud-enter-from,
-.grid-hud-leave-to {
-  opacity: 0;
 }
 
 /* Woday Minimalist Calendar Header */
@@ -827,11 +773,6 @@ function clearSpotlight() {
 
 <style>
 /* Unscoped Dark-Mode Floating Filter Pill & Soft Pastel Full-Color Blocks for Workspace Calendar */
-html[data-ws-theme='dark'] .ws-cal-stage .ws-grid-hud {
-  background: rgba(242, 240, 235, 0.94);
-  color: #141518;
-}
-
 html[data-ws-theme='dark'] .ws-cal-stage .cal-filter-float {
   background: rgba(23, 24, 28, 0.92);
   border-color: rgba(255, 255, 255, 0.1);
