@@ -403,12 +403,27 @@ function handleCloseRightTabs(pivotId: string) {
   activeTabId.value = res.activeId;
 }
 
-function onStageContextMenu(e: MouseEvent) {
+function isEditableOrSelectedText(el: HTMLElement | null): boolean {
+  if (el?.closest('input, textarea, select, [contenteditable="true"]')) return true;
+  const sel = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : '';
+  return Boolean(sel);
+}
+
+function onRootContextMenu(e: MouseEvent) {
+  if (e.defaultPrevented) return;
   const el = e.target as HTMLElement | null;
-  if (!el) return;
+  if (isEditableOrSelectedText(el)) return;
+  // Suppress native browser/WebView2 default context menu across non-text workspace chrome
+  e.preventDefault();
+}
+
+function onStageContextMenu(e: MouseEvent) {
+  if (e.defaultPrevented) return;
+  const el = e.target as HTMLElement | null;
+  if (!el || isEditableOrSelectedText(el)) return;
   if (
     el.closest(
-      'button, input, textarea, select, a, [contenteditable="true"], [role="button"], .ws-card, .ws-card-frame, .ws-inspector, .task-row, .triage-card, .cd-card, .dp-item, .dp-focus-row, .ao-task-row, .ao-note-card, .res-card, .cell, .chip, .md-event, .day-event, .cal-filter-float, .gantt, .tfb-bar, .tfb-token, .sec-pill, .sec-composer, .ao-task-item, .exp-row, .star-pill, .sb-help-pop, .ws-split-gutter',
+      'button, a, [role="button"], .ws-inspector, .task-row, .triage-card, .cd-card, .dp-item, .dp-focus-row, .ao-task-row, .ao-note-card, .res-card, .cell, .chip, .md-event, .day-event, .dt-event, .cal-filter-float, .tfb-bar, .tfb-token, .sec-pill, .sec-composer, .ao-task-item, .exp-row, .star-pill, .sb-help-pop, .ws-split-gutter',
     )
   ) {
     return;
@@ -810,7 +825,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="ws-root" :class="{ resizing: isDesktop && sidebarSpring.dragging.value }">
+  <div class="ws-root" :class="{ resizing: isDesktop && sidebarSpring.dragging.value }" @contextmenu="onRootContextMenu">
     <div
       v-if="isDesktop"
       class="ws-sidebar-stage"

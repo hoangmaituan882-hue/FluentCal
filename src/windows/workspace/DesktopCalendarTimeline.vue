@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { FIcon, taskColor } from '@/fluent';
+import { FIcon, showMenu, taskColor, type MenuItem } from '@/fluent';
 import type { ISODate, Task } from '@/types';
 import {
   addDays,
@@ -71,12 +71,12 @@ import {
   snapDesktopDays,
 } from '@/lib/desktopTimelineZoom';
 import { occurrences, type Occurrence } from '@/lib/recur';
-import { saveTask, setOccurrenceDone } from '@/lib/tasks';
+import { saveTask, setDayMark, setOccurrenceDone } from '@/lib/tasks';
 import { doc, storeState } from '@/stores/doc';
 import { isDark } from '@/composables/theme';
 import { now } from '@/composables/now';
 import type { SpotlightVisualState } from '@/lib/filter';
-import { chipMenu, removeTask } from '../desk/menus';
+import { chipMenu, colorSwatches, removeTask } from '../desk/menus';
 import {
   clusterSpotlightStateOf,
   goToday,
@@ -425,6 +425,7 @@ interface DragState {
 }
 
 const drag = ref<DragState | null>(null);
+const spanDraft = ref<{ startDate: ISODate; endDate: ISODate } | null>(null);
 const selectedKey = ref('');
 const pinnedRightId = ref('');
 let cleanupActiveDrag: (() => void) | null = null;
@@ -1694,15 +1695,32 @@ function onDensityPillPointerDown(e: PointerEvent) {
 
 // ---------------------------------------------------------------- Event Coordinate & Editing Handlers
 
+function isInSpanDraft(d: ISODate): boolean {
+  const s = spanDraft.value;
+  return Boolean(s && d >= s.startDate && d <= s.endDate);
+}
+
+const spanDraftSummary = computed(() => {
+  const s = spanDraft.value;
+  if (!s) return '';
+  const days = diffDays(s.startDate, s.endDate) + 1;
+  return s.startDate === s.endDate
+    ? `${formatMD(s.startDate)} · 全天`
+    : `${formatMD(s.startDate)} – ${formatMD(s.endDate)} · 共 ${days} 天`;
+});
+
 function canEdit(): boolean {
-  return !storeState.readOnly && doc.settings.desk.locked;
+  return !storeState.readOnly;
 }
 
 function minFromGrid(clientY: number): number {
+  const vp = colsViewportRef.value;
+  if (vp) {
+    return ((clientY - vp.getBoundingClientRect().top) / hourHeight.value) * 60;
+  }
   const sc = scrollRef.value;
   if (!sc) return 9 * 60;
   const rect = sc.getBoundingClientRect();
-  // Canvas has 14px top padding
   return ((sc.scrollTop + (clientY - rect.top) - 14) / hourHeight.value) * 60;
 }
 
@@ -1985,12 +2003,15 @@ function onColPointerDown(date: ISODate, e: PointerEvent) {
   e.preventDefault();
 
   const anchorMin = clampMinutes(floorMinutes(minFromGrid(e.clientY)), 0, DAY_MINUTES - MIN_DURATION);
+  const startX = e.clientX;
   const startY = e.clientY;
   const pointerId = e.pointerId;
+  const captureEl = e.currentTarget as HTMLElement | null;
+  let lastClientX = e.clientX;
   let lastClientY = e.clientY;
-  let started = false;
+  let mode: 'none' | 'timed' | 'span' = 'none';
 
-  const applyCreate = () => {
+  const applyTimedCreate = () => {
     const rawCur = minFromGrid(lastClientY);
     const { startMin: s, endMin: end, pillMin: pill } = computeCreateRange(anchorMin, rawCur);
     if (!drag.value) {
@@ -2014,8 +2035,15 @@ function onColPointerDown(date: ISODate, e: PointerEvent) {
     }
   };
 
+  const applySpanCreate = () => {
+    const curDate = dateAtClientX(lastClientX, date);
+    const startDate = date <= curDate ? date : curDate;
+    const endDate = date <= curDate ? curDate : date;
+    spanDraft.value = { startDate, endDate };
+  };
+
   onScrollRecompute = () => {
-    if (started) applyCreate();
+    if (mode === 'timed') applyTimedCreate();
   };
 
   const cleanup = () => {
@@ -2023,29 +2051,63 @@ function onColPointerDown(date: ISODate, e: PointerEvent) {
     window.removeEventListener('pointerup', onUp);
     window.removeEventListener('pointercancel', onCancel);
     window.removeEventListener('keydown', onKey, true);
+    try {
+      captureEl?.releasePointerCapture?.(pointerId);
+    } catch {
+      /* ignore */
+    }
     stopAutoScroll();
     onScrollRecompute = null;
     cleanupActiveDrag = null;
     drag.value = null;
+    spanDraft.value = null;
   };
 
   const onMove = (ev: PointerEvent) => {
     if (ev.pointerId !== pointerId) return;
+    lastClientX = ev.clientX;
     lastClientY = ev.clientY;
-    if (!started) {
-      if (Math.abs(ev.clientY - startY) < 6) return;
-      started = true;
+    if (mode === 'none') {
+      const dx = Math.abs(ev.clientX - startX);
+      const dy = Math.abs(ev.clientY - startY);
+      const curDate = dateAtClientX(ev.clientX, date);
+      if (curDate !== date && dx >= 10 && dx > dy * 1.15) {
+        mode = 'span';
+      } else if (dy >= 4) {
+        mode = 'timed';
+      } else {
+        return;
+      }
+      try {
+        captureEl?.setPointerCapture?.(pointerId);
+      } catch {
+        /* ignore */
+      }
     }
-    applyCreate();
-    updateAutoScroll(ev.clientY);
+    if (mode === 'span') {
+      applySpanCreate();
+    } else {
+      applyTimedCreate();
+      updateAutoScroll(ev.clientY);
+    }
   };
 
   const onUp = (ev: PointerEvent) => {
     if (ev.pointerId !== pointerId) return;
+    if (mode === 'span' && spanDraft.value) {
+      const { startDate, endDate } = spanDraft.value;
+      cleanup();
+      openEditor({
+        mode: 'new',
+        start: startDate,
+        end: endDate,
+      });
+      return;
+    }
     const s = drag.value?.startMin ?? anchorMin;
     const end = drag.value?.endMin ?? Math.min(DAY_MINUTES, anchorMin + DEFAULT_DURATION);
     const dur = Math.max(MIN_DURATION, end - s);
-    const ok = started;
+    const ok = mode === 'timed';
     if (ok) {
       setPendingDraft({
         date,
@@ -2086,6 +2148,178 @@ function onColPointerDown(date: ISODate, e: PointerEvent) {
   window.addEventListener('pointerup', onUp);
   window.addEventListener('pointercancel', onCancel);
   window.addEventListener('keydown', onKey, true);
+}
+
+function onAllDayColPointerDown(date: ISODate, e: PointerEvent) {
+  if (e.button === 1 || (spacePanHeld.value && e.button === 0)) {
+    startFreePan(e);
+    return;
+  }
+  if (e.button !== 0 || !canEdit() || e.pointerType === 'touch') return;
+  if ((e.target as HTMLElement).closest('button')) return;
+  e.preventDefault();
+
+  const startX = e.clientX;
+  const pointerId = e.pointerId;
+  let started = false;
+
+  const update = (clientX: number) => {
+    const curDate = dateAtClientX(clientX, date);
+    spanDraft.value = {
+      startDate: date <= curDate ? date : curDate,
+      endDate: date <= curDate ? curDate : date,
+    };
+  };
+
+  const cleanup = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', cleanup);
+    spanDraft.value = null;
+  };
+
+  const onMove = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return;
+    if (!started) {
+      if (Math.abs(ev.clientX - startX) < 8) return;
+      started = true;
+    }
+    update(ev.clientX);
+  };
+
+  const onUp = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return;
+    const range = started ? spanDraft.value : null;
+    cleanup();
+    if (range) {
+      openEditor({ mode: 'new', start: range.startDate, end: range.endDate });
+    }
+  };
+
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', cleanup);
+}
+
+// ---------------------------------------------------------------- Blank-Area Custom Context Menus
+
+function buildZoomMenuItems(): MenuItem[] {
+  return [
+    {
+      key: 'zoom-days',
+      label: `显示天数（${targetDays.value}天）`,
+      icon: 'calendar',
+      children: DESKTOP_DAY_PRESETS.map((n) => ({
+        key: `days:${n}`,
+        label: `${n} 天`,
+        radio: true,
+        checked: targetDays.value === n,
+        action: () => animateToDayCount(n, false),
+      })),
+    },
+    {
+      key: 'zoom-density',
+      label: `时间轴密度（${densityPct.value}%）`,
+      icon: 'sliders',
+      children: DESKTOP_DENSITY_PRESETS.map((p) => ({
+        key: `dens:${p.id}`,
+        label: p.label,
+        radio: true,
+        checked: Math.abs(targetHourHeight.value - p.hourHeight) <= 7,
+        action: () => animateToHourHeight(p.hourHeight),
+      })),
+    },
+    {
+      key: 'zoom-reset',
+      label: '重置缩放',
+      shortcut: '0',
+      action: () => resetZoom(),
+    },
+  ];
+}
+
+function openSlotContextMenu(date: ISODate, e: MouseEvent, includeTimed: boolean) {
+  if ((e.target as HTMLElement | null)?.closest('.dt-event, .dt-allday-chip')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openPopover.value = 'none';
+  activeCluster.value = null;
+
+  const snappedMin = includeTimed
+    ? clampMinutes(floorMinutes(minFromGrid(e.clientY)), 0, DAY_MINUTES - DEFAULT_DURATION)
+    : 9 * 60;
+  const timeStr = formatMinToHHMM(snappedMin);
+  const mark = doc.dayMarks[date];
+
+  const items: (MenuItem | false)[] = [
+    !storeState.readOnly && includeTimed && {
+      key: 'new-timed',
+      label: `在此新建日程（${formatMD(date)} ${timeStr}）`,
+      icon: 'add',
+      action: () => {
+        setPendingDraft({
+          date,
+          startMin: snappedMin,
+          endMin: Math.min(DAY_MINUTES, snappedMin + DEFAULT_DURATION),
+          title: '新建事项',
+          source: 'timeline',
+        });
+        openEditor({ mode: 'new', start: date, end: date, time: timeStr, duration: DEFAULT_DURATION });
+      },
+    },
+    !storeState.readOnly && {
+      key: 'new-allday',
+      label: `新建全天日程（${formatMD(date)}）`,
+      icon: 'edit',
+      action: () => openEditor({ mode: 'new', start: date, end: date }),
+    },
+    !includeTimed && targetDays.value > 1 && {
+      key: 'zoom-1d',
+      label: `聚焦查看这一天（${formatMD(date)}）`,
+      icon: 'zoomIn',
+      action: () => zoomToSingleDay(date),
+    },
+    !storeState.readOnly && { separator: true },
+    !storeState.readOnly && { label: '标记日期颜色', icon: 'color', disabled: true },
+    !storeState.readOnly && {
+      swatches: colorSwatches(mark?.color, false),
+      onSwatch: (k: string) => void setDayMark(date, k),
+    },
+    !storeState.readOnly && !!mark && {
+      key: 'clear-mark',
+      label: '清除日期颜色',
+      icon: 'close',
+      action: () => void setDayMark(date, null),
+    },
+    { separator: true },
+    ...buildZoomMenuItems(),
+    { separator: true },
+    { key: 'today', label: '回到今天', icon: 'today', action: jumpToday },
+  ];
+
+  void showMenu(items.filter(Boolean) as MenuItem[], { x: e.clientX, y: e.clientY });
+}
+
+function onRootBlankContextMenu(e: MouseEvent) {
+  const el = e.target as HTMLElement | null;
+  if (el?.closest('input, textarea, select, [contenteditable="true"]')) return;
+  if (e.defaultPrevented) return;
+  e.preventDefault();
+  e.stopPropagation();
+
+  const items: (MenuItem | false)[] = [
+    !storeState.readOnly && {
+      key: 'new-selected',
+      label: `新建日程（${formatMD(ui.selected)}）`,
+      icon: 'add',
+      action: () => openEditor({ mode: 'new', start: ui.selected, end: ui.selected, time: '09:00', duration: 60 }),
+    },
+    !storeState.readOnly && { separator: true },
+    ...buildZoomMenuItems(),
+    { separator: true },
+    { key: 'today', label: '回到今天', icon: 'today', action: jumpToday },
+  ];
+  void showMenu(items.filter(Boolean) as MenuItem[], { x: e.clientX, y: e.clientY });
 }
 
 function onColDblClick(date: ISODate, e: MouseEvent) {
@@ -2404,6 +2638,7 @@ onBeforeUnmount(() => {
       'dragging-move': drag?.kind === 'move',
       'dragging-resize': drag?.kind === 'resize-top' || drag?.kind === 'resize-bottom',
       'dragging-create': drag?.kind === 'create',
+      'dragging-span': !!spanDraft,
     }"
     :data-days="displayDaysInt"
     :data-hour-h="Math.round(hourHeight)"
@@ -2411,6 +2646,7 @@ onBeforeUnmount(() => {
     tabindex="-1"
     @mousedown="onRootMouseDown"
     @auxclick="onRootAuxClick"
+    @contextmenu="onRootBlankContextMenu"
     @keydown="onViewKeyDown"
   >
     <!-- Unified Subbar: Range Summary + Dual-Axis Zoom Controls (Days 1..14 + Density 22..128px/h) -->
@@ -2661,6 +2897,7 @@ onBeforeUnmount(() => {
                 title="单击选中，双击缩放到单日视图"
                 @click="selectHeaderDay(d)"
                 @dblclick="zoomToSingleDay(d)"
+                @contextmenu="openSlotContextMenu(d, $event, false)"
                 @dragover="onDayHeadExtDragOver(d, $event)"
                 @dragleave="extDropHeadDate === d && (extDropHeadDate = '')"
                 @drop="onDayHeadExtDrop(d, $event)"
@@ -2694,7 +2931,10 @@ onBeforeUnmount(() => {
               v-for="d in bufferDates"
               :key="`ad-${d}`"
               class="dt-allday-col"
+              :class="{ 'span-draft-col': isInSpanDraft(d) }"
               :style="{ width: `${colWidth.toFixed(2)}px` }"
+              @pointerdown="onAllDayColPointerDown(d, $event)"
+              @contextmenu="openSlotContextMenu(d, $event, false)"
             >
               <button
                 v-for="o in allDayItemsFor(d).slice(0, 3)"
@@ -2723,6 +2963,13 @@ onBeforeUnmount(() => {
 
     <!-- Main 24-Hour Scrollable Viewport with Sliding Multi-Day Strip -->
     <div class="dt-viewport">
+      <!-- Multi-Day Horizontal Span Create Pill -->
+      <Transition name="dt-hud">
+        <div v-if="spanDraftSummary" class="dt-span-pill" role="status" aria-live="polite">
+          {{ spanDraftSummary }}
+        </div>
+      </Transition>
+
       <!-- Unified Calico Floating Zoom / Pan HUD Pill -->
       <Transition name="dt-hud">
         <div v-if="hudText" class="dt-zoom-hud" :class="`kind-${hudKind}`" role="status" aria-live="polite">
@@ -2852,10 +3099,12 @@ onBeforeUnmount(() => {
                   today: d === now,
                   selected: d === ui.selected,
                   'drop-target': (drag?.kind === 'move' && drag.targetDate === d) || extDropCol?.date === d,
+                  'span-draft-col': isInSpanDraft(d),
                 }"
                 :style="{ width: `${colWidth.toFixed(2)}px` }"
                 @pointerdown="onColPointerDown(d, $event)"
                 @dblclick="onColDblClick(d, $event)"
+                @contextmenu="openSlotContextMenu(d, $event, true)"
                 @dragover="onColExtDragOver(d, $event)"
                 @dragleave="onColExtDragLeave(d, $event)"
                 @drop="onColExtDrop(d, $event)"
@@ -3104,6 +3353,11 @@ onBeforeUnmount(() => {
   cursor: crosshair !important;
 }
 
+.dt-root.dragging-span,
+.dt-root.dragging-span * {
+  cursor: ew-resize !important;
+}
+
 /* ---------------------------------------------------------------- Subbar & Dual-Axis Zoom Controls */
 
 .dt-subbar {
@@ -3114,7 +3368,7 @@ onBeforeUnmount(() => {
   gap: 10px;
   padding: 6px 14px 6px 64px;
   position: relative;
-  z-index: 50;
+  z-index: 24;
 }
 
 .dt-range-group {
@@ -3656,7 +3910,7 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 10px;
   right: 18px;
-  z-index: 32;
+  z-index: 20;
   height: 28px;
   padding: 0 11px;
   border-radius: 999px;
@@ -3878,6 +4132,33 @@ onBeforeUnmount(() => {
   background: rgba(238, 99, 44, 0.025);
 }
 
+.dt-span-pill {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 24;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--dt-float-bg);
+  backdrop-filter: blur(14px);
+  border: 1px solid color-mix(in srgb, var(--dt-coral) 38%, transparent);
+  color: var(--dt-ink);
+  box-shadow: 0 4px 14px rgba(20, 18, 16, 0.12);
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.dt-day-col.span-draft-col,
+.dt-allday-col.span-draft-col {
+  background: color-mix(in srgb, var(--dt-coral) 10%, transparent);
+}
+
 .dt-day-col.drop-target {
   background: rgba(238, 99, 44, 0.07);
 }
@@ -3954,12 +4235,13 @@ onBeforeUnmount(() => {
     filter 200ms ease;
 }
 
-/* Lockstep 60/120fps: disable layout property transitions while zooming or panning! */
-.dt-root.is-transforming .dt-event {
+/* Lockstep 60/120fps: disable layout property transitions while zooming, panning, or drag-creating! */
+.dt-root.is-transforming .dt-event,
+.dt-root.dragging-create .dt-event.draft {
   transition: background-color 150ms ease, opacity 180ms ease;
 }
 
-.dt-event.single.selected {
+.dt-event.single.selected:not(.draft) {
   background: linear-gradient(180deg, var(--dt-active-top) 0%, var(--dt-active) 100%);
   border-color: transparent;
   color: var(--dt-active-ink);
@@ -4291,7 +4573,7 @@ onBeforeUnmount(() => {
 
 .dt-cluster-pop {
   position: absolute;
-  z-index: 45;
+  z-index: 28;
   width: 286px;
   max-height: 320px;
   border-radius: 14px;
