@@ -183,5 +183,28 @@ describe('pendingTimelineDraft helpers', () => {
     expect(task.end).toBe('2026-11-26');
     expect(task.time).toBe('14:15');
     expect(task.duration).toBe(105);
+
+    const crossDayDraft = pendingDraftFromTask({
+      start: '2026-11-24',
+      end: '2026-11-27',
+      title: '跨日晨会',
+      time: '09:30',
+      duration: 90,
+    });
+    expect(crossDayDraft).toMatchObject({
+      date: '2026-11-24',
+      endDate: '2026-11-27',
+      startMin: 570,
+      endMin: 660,
+    });
+
+    applyTimelineDraftPatch(task, {
+      date: '2026-11-24',
+      endDate: '2026-11-28',
+      startMin: 10 * 60,
+      endMin: 12 * 60,
+    });
+    expect(task.start).toBe('2026-11-24');
+    expect(task.end).toBe('2026-11-28');
   });
 });

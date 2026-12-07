@@ -64,11 +64,14 @@ import {
   consumeDayPanShift,
   desktopHeaderTier,
   desktopHourLabelStep,
+  layoutAllDayStrip,
   normalizeWheelDelta,
   shouldClusterDesktop,
   showDesktopFineTicks,
   snapDesktopDays,
+  type AllDayStripBar,
 } from '@/lib/desktopTimelineZoom';
+import { barLabel } from '@/lib/bar';
 import { occurrences, type Occurrence } from '@/lib/recur';
 import { saveTask, setDayMark, setOccurrenceDone } from '@/lib/tasks';
 import { doc, storeState } from '@/stores/doc';
@@ -300,12 +303,15 @@ const cachedOccurrences = computed(() => {
   const e = addDays(occWindowCenter.value, 46);
   const showDone = doc.settings.tasks.showCompleted;
   const allDay = new Map<ISODate, Occurrence[]>();
+  const allDayList: Occurrence[] = [];
   const timed = new Map<ISODate, Occurrence[]>();
 
   for (const t of shownTasks.value) {
     for (const o of occurrences(t, s, e)) {
       if (!showDone && o.done && t.id !== ui.revealTask) continue;
-      const isAll = !o.task.time || o.start !== o.end;
+      // Only tasks WITHOUT a time belong in the all-day strip; multi-day timed tasks render on each day's timeline!
+      const isAll = !o.task.time;
+      if (isAll) allDayList.push(o);
       let cur = o.start < s ? s : o.start;
       const last = o.end > e ? e : o.end;
       while (cur <= last) {
@@ -324,15 +330,54 @@ const cachedOccurrences = computed(() => {
   for (const arr of allDay.values()) {
     arr.sort((a, b) => Number(a.done) - Number(b.done) || a.task.order - b.task.order);
   }
-  return { allDay, timed };
+  return { allDay, allDayList, timed };
 });
 
-const hasAnyAllDay = computed(() =>
-  bufferDates.value.some((d) => (cachedOccurrences.value.allDay.get(d)?.length ?? 0) > 0),
+const allDayLayout = computed(() =>
+  layoutAllDayStrip(bufferDates.value, cachedOccurrences.value.allDayList, doc.settings.tasks.completedLast),
 );
 
-function allDayItemsFor(d: ISODate): Occurrence[] {
-  return cachedOccurrences.value.allDay.get(d) ?? [];
+const hasAnyAllDay = computed(() => allDayLayout.value.bars.length > 0);
+
+const ALLDAY_LANE_H = 22;
+const ALLDAY_BAR_H = 19;
+const allDayTrackHeight = computed(() => Math.max(23, allDayLayout.value.laneCount * ALLDAY_LANE_H + 3));
+
+function allDayBarColors(task: Task): { bar: string; onBar: string } {
+  const g = task.groupId ? doc.groups[task.groupId]?.color : undefined;
+  const c = taskColor(task.color || g, isDark.value);
+  return { bar: c.bar, onBar: c.onBar };
+}
+
+function allDayBarMeta(bar: AllDayStripBar): { text: string; fill: number } {
+  if (!bar.multiDay) return { text: '', fill: 0 };
+  const c = doc.settings.calendar;
+  return barLabel(bar.occ, bar.segStart, bar.span, now.value, {
+    days: c.barDays,
+    progress: c.barProgress,
+    done: c.barDone,
+  });
+}
+
+function allDayBarStyle(bar: AllDayStripBar): Record<string, string> {
+  const cw = colWidth.value;
+  const padL = bar.contLeft ? 0 : 2;
+  const padR = bar.contRight ? 0 : 2;
+  const leftPx = bar.col * cw + padL;
+  const widthPx = Math.max(20, bar.span * cw - padL - padR);
+  // Keep title & checkbox visible inside the viewport left edge when bar begins off-screen to the left
+  const visibleLeft = (bar.col - BUFFER_BEFORE) * cw + panOffsetPx.value;
+  const clipLeft = visibleLeft < 0 ? Math.min(-visibleLeft, Math.max(0, widthPx - 58)) : 0;
+  const colors = allDayBarColors(bar.occ.task);
+  return {
+    left: `${leftPx.toFixed(2)}px`,
+    width: `${widthPx.toFixed(2)}px`,
+    top: `${(bar.lane * ALLDAY_LANE_H + 1).toFixed(1)}px`,
+    height: `${ALLDAY_BAR_H}px`,
+    paddingLeft: `${(clipLeft + 4).toFixed(1)}px`,
+    '--ev-bar': colors.bar,
+    '--on-bar': colors.onBar,
+  };
 }
 
 // ---------------------------------------------------------------- Live Clock & Colors
@@ -396,6 +441,8 @@ interface DragState {
   key: string;
   origDate: ISODate;
   targetDate: ISODate;
+  startDate: ISODate;
+  endDate: ISODate;
   title: string;
   startMin: number;
   endMin: number;
@@ -470,6 +517,8 @@ interface DesktopRenderBlock {
   isMoving: boolean;
   isResizing: boolean;
   showDuration: boolean;
+  spanDaysCount: number;
+  isSpanHead: boolean;
   spotlight: SpotlightVisualState;
 }
 
@@ -518,10 +567,12 @@ const blocksByDate = computed(() => {
     }
 
     const incomingMove = Boolean(d && d.kind === 'move' && d.targetDate === date && d.key !== '__draft__' && !occByKey.has(d.key));
-    const hasCreateDraft = Boolean(d && d.kind === 'create' && d.targetDate === date);
+    const hasCreateDraft = Boolean(d && d.kind === 'create' && date >= d.startDate && date <= d.endDate);
+    const pendingEnd = pending ? (pending.endDate && pending.endDate >= pending.date ? pending.endDate : pending.date) : '';
     const hasPendingHere = Boolean(
       !hasCreateDraft &&
-        ((isDraftMoveOrResize && d?.targetDate === date) || (!isDraftMoveOrResize && pending && pending.date === date)),
+        ((isDraftMoveOrResize && d && date >= d.startDate && date <= d.endDate) ||
+          (!isDraftMoveOrResize && pending && date >= pending.date && date <= pendingEnd)),
     );
 
     if (incomingMove && d) {
@@ -595,6 +646,8 @@ const blocksByDate = computed(() => {
               isMoving: false,
               isResizing: false,
               showDuration: false,
+              spanDaysCount: 1,
+              isSpanHead: true,
               spotlight: clusterSpotlightStateOf(memberTasks),
             };
           }
@@ -620,6 +673,8 @@ const blocksByDate = computed(() => {
             isMoving: false,
             isResizing: false,
             showDuration: false,
+            spanDaysCount: occ ? diffDays(occ.start, occ.end) + 1 : 1,
+            isSpanHead: !occ || occ.start === date,
             spotlight: occ ? spotlightStateOf(occ.task) : 'normal',
           };
         }),
@@ -655,6 +710,18 @@ const blocksByDate = computed(() => {
           (activeForThis && (d?.kind === 'resize-top' || d?.kind === 'resize-bottom' || d?.kind === 'create')),
       );
 
+      const draftStartIso = isCreate && d
+        ? d.startDate
+        : isPendingDraft
+          ? (isDraftMoveOrResize && d ? d.startDate : pending!.date)
+          : occ?.start ?? date;
+      const draftEndIso = isCreate && d
+        ? d.endDate
+        : isPendingDraft
+          ? (isDraftMoveOrResize && d ? d.endDate : pendingEnd)
+          : occ?.end ?? date;
+      const spanDaysCount = Math.max(1, diffDays(draftStartIso, draftEndIso) + 1);
+
       colBlocks.push({
         kind: 'single',
         id,
@@ -684,6 +751,8 @@ const blocksByDate = computed(() => {
         isMoving,
         isResizing,
         showDuration,
+        spanDaysCount,
+        isSpanHead: date === draftStartIso,
         spotlight: occ && !isDraft ? spotlightStateOf(occ.task) : 'normal',
       });
     }
@@ -1718,6 +1787,10 @@ function onBlockPointerDown(date: ISODate, b: DesktopRenderBlock, e: PointerEven
     const rawMin = ((sc.scrollTop + (lastClientY - rect.top) - 14 - grabOffsetY - 1.5) / hourHeight.value) * 60;
     const s = clampMinutes(snapMinutes(rawMin), 0, DAY_MINUTES - dur);
     const targetDate = allowCrossDay ? dateAtClientX(lastClientX, date) : date;
+    const spanOffset = b.isPendingDraft && ui.pendingDraft?.endDate
+      ? Math.max(0, diffDays(ui.pendingDraft.date, ui.pendingDraft.endDate))
+      : 0;
+    const targetEndDate = addDays(targetDate, spanOffset);
     if (!drag.value) {
       pinnedRightId.value = b.id;
       drag.value = {
@@ -1725,6 +1798,8 @@ function onBlockPointerDown(date: ISODate, b: DesktopRenderBlock, e: PointerEven
         key: b.id,
         origDate: date,
         targetDate,
+        startDate: targetDate,
+        endDate: targetEndDate,
         title: occ ? occ.task.title : b.title,
         startMin: s,
         endMin: s + dur,
@@ -1737,6 +1812,8 @@ function onBlockPointerDown(date: ISODate, b: DesktopRenderBlock, e: PointerEven
       drag.value.endMin = s + dur;
       drag.value.pillMin = s;
       drag.value.targetDate = targetDate;
+      drag.value.startDate = targetDate;
+      drag.value.endDate = targetEndDate;
     }
   };
 
@@ -1846,12 +1923,16 @@ function onResizePointerDown(date: ISODate, b: DesktopRenderBlock, edge: 'top' |
     const pillMin = edge === 'bottom' ? end : s;
 
     if (!drag.value) {
+      const pStart = b.isPendingDraft && ui.pendingDraft ? ui.pendingDraft.date : date;
+      const pEnd = b.isPendingDraft && ui.pendingDraft?.endDate ? ui.pendingDraft.endDate : date;
       pinnedRightId.value = b.id;
       drag.value = {
         kind: edge === 'top' ? 'resize-top' : 'resize-bottom',
         key: b.id,
         origDate: date,
         targetDate: date,
+        startDate: pStart,
+        endDate: pEnd,
         title: occ ? occ.task.title : b.title,
         startMin: s,
         endMin: end,
@@ -1953,13 +2034,18 @@ function onColPointerDown(date: ISODate, e: PointerEvent) {
   const applyTimedCreate = () => {
     const rawCur = minFromGrid(lastClientY);
     const { startMin: s, endMin: end, pillMin: pill } = computeCreateRange(anchorMin, rawCur);
+    const curDate = dateAtClientX(lastClientX, date);
+    const startDate = date <= curDate ? date : curDate;
+    const endDate = date <= curDate ? curDate : date;
     if (!drag.value) {
       pinnedRightId.value = '__draft__';
       drag.value = {
         kind: 'create',
         key: '__draft__',
         origDate: date,
-        targetDate: date,
+        targetDate: curDate,
+        startDate,
+        endDate,
         title: '新建事项',
         startMin: s,
         endMin: end,
@@ -1967,10 +2053,19 @@ function onColPointerDown(date: ISODate, e: PointerEvent) {
         color: '#ee632c',
         occ: null,
       };
-    } else if (drag.value.startMin !== s || drag.value.endMin !== end || drag.value.pillMin !== pill) {
+    } else if (
+      drag.value.startMin !== s ||
+      drag.value.endMin !== end ||
+      drag.value.pillMin !== pill ||
+      drag.value.startDate !== startDate ||
+      drag.value.endDate !== endDate
+    ) {
       drag.value.startMin = s;
       drag.value.endMin = end;
       drag.value.pillMin = pill;
+      drag.value.targetDate = curDate;
+      drag.value.startDate = startDate;
+      drag.value.endDate = endDate;
     }
   };
 
@@ -2006,14 +2101,14 @@ function onColPointerDown(date: ISODate, e: PointerEvent) {
     if (ev.pointerId !== pointerId) return;
     lastClientX = ev.clientX;
     lastClientY = ev.clientY;
+    const dx = Math.abs(ev.clientX - startX);
+    const dy = Math.abs(ev.clientY - startY);
     if (mode === 'none') {
-      const dx = Math.abs(ev.clientX - startX);
-      const dy = Math.abs(ev.clientY - startY);
       const curDate = dateAtClientX(ev.clientX, date);
-      if (curDate !== date && dx >= 10 && dx > dy * 1.15) {
-        mode = 'span';
-      } else if (dy >= 4) {
+      if (dy >= 4) {
         mode = 'timed';
+      } else if (curDate !== date && dx >= 10) {
+        mode = 'span';
       } else {
         return;
       }
@@ -2022,6 +2117,10 @@ function onColPointerDown(date: ISODate, e: PointerEvent) {
       } catch {
         /* ignore */
       }
+    } else if (mode === 'span' && dy >= 14) {
+      // Seamlessly upgrade horizontal span drag into 2D cross-day timed creation when pulled vertically
+      mode = 'timed';
+      spanDraft.value = null;
     }
     if (mode === 'span') {
       applySpanCreate();
@@ -2043,13 +2142,16 @@ function onColPointerDown(date: ISODate, e: PointerEvent) {
       });
       return;
     }
+    const startDate = drag.value?.startDate ?? date;
+    const endDate = drag.value?.endDate ?? date;
     const s = drag.value?.startMin ?? anchorMin;
     const end = drag.value?.endMin ?? Math.min(DAY_MINUTES, anchorMin + DEFAULT_DURATION);
     const dur = Math.max(MIN_DURATION, end - s);
     const ok = mode === 'timed';
     if (ok) {
       setPendingDraft({
-        date,
+        date: startDate,
+        endDate,
         startMin: s,
         endMin: Math.min(DAY_MINUTES, s + dur),
         title: '新建事项',
@@ -2060,8 +2162,8 @@ function onColPointerDown(date: ISODate, e: PointerEvent) {
     if (ok) {
       openEditor({
         mode: 'new',
-        start: date,
-        end: date,
+        start: startDate,
+        end: endDate,
         time: formatMinToHHMM(s),
         duration: dur,
       });
@@ -2178,7 +2280,7 @@ function buildZoomMenuItems(): MenuItem[] {
 }
 
 function openSlotContextMenu(date: ISODate, e: MouseEvent, includeTimed: boolean) {
-  if ((e.target as HTMLElement | null)?.closest('.dt-event, .dt-allday-chip')) return;
+  if ((e.target as HTMLElement | null)?.closest('.dt-event, .dt-allday-bar')) return;
   e.preventDefault();
   e.stopPropagation();
   openPopover.value = 'none';
@@ -2863,36 +2965,68 @@ onBeforeUnmount(() => {
 
       <div v-if="hasAnyAllDay" class="dt-allday-row">
         <div class="dt-axis-spacer" aria-hidden="true" />
-        <div class="dt-strip-viewport">
-          <div class="dt-allday-strip" :style="{ transform: stripTransform }">
-            <div
-              v-for="d in bufferDates"
-              :key="`ad-${d}`"
-              class="dt-allday-col"
-              :class="{ 'span-draft-col': isInSpanDraft(d) }"
-              :style="{ width: `${colWidth.toFixed(2)}px` }"
-              @pointerdown="onAllDayColPointerDown(d, $event)"
-              @contextmenu="openSlotContextMenu(d, $event, false)"
-            >
-              <button
-                v-for="o in allDayItemsFor(d).slice(0, 3)"
-                :key="occKey(o)"
-                type="button"
-                class="md-allday-chip dt-allday-chip"
+        <div class="dt-strip-viewport dt-allday-viewport">
+          <div
+            class="dt-allday-strip"
+            :style="{ transform: stripTransform, height: `${allDayTrackHeight}px` }"
+          >
+            <!-- Background day column tracks for alignment, span highlight & drag-create -->
+            <div class="dt-allday-cols-bg">
+              <div
+                v-for="d in bufferDates"
+                :key="`adbg-${d}`"
+                class="dt-allday-col"
+                :class="{ 'span-draft-col': isInSpanDraft(d) }"
+                :style="{ width: `${colWidth.toFixed(2)}px` }"
+                @pointerdown="onAllDayColPointerDown(d, $event)"
+                @contextmenu="openSlotContextMenu(d, $event, false)"
+              />
+            </div>
+
+            <!-- Continuous Spanning All-Day Bars (unified with Desktop Pinned Widget WeekRow) -->
+            <div class="dt-allday-bars">
+              <div
+                v-for="bar in allDayLayout.bars"
+                :key="bar.key"
+                class="dt-allday-bar"
                 :class="{
-                  done: o.done,
-                  'sf-dimmed': spotlightStateOf(o.task) === 'dimmed',
-                  'sf-dissolved': spotlightStateOf(o.task) === 'dissolved',
+                  'is-multi': bar.multiDay,
+                  'cont-l': bar.contLeft,
+                  'cont-r': bar.contRight,
+                  done: bar.occ.done,
+                  'sf-dimmed': spotlightStateOf(bar.occ.task) === 'dimmed',
+                  'sf-dissolved': spotlightStateOf(bar.occ.task) === 'dissolved',
                 }"
-                :style="{ '--ev-bar': accentHexOf(o.task) }"
-                @click="openEditor({ mode: 'edit', taskId: o.task.id, date: o.date })"
-                @contextmenu.prevent.stop="chipMenu(o, { x: $event.clientX, y: $event.clientY })"
+                :style="allDayBarStyle(bar)"
+                role="button"
+                tabindex="0"
+                @click="openEditor({ mode: 'edit', taskId: bar.occ.task.id, date: bar.occ.date })"
+                @keydown.enter.prevent="openEditor({ mode: 'edit', taskId: bar.occ.task.id, date: bar.occ.date })"
+                @contextmenu.prevent.stop="chipMenu(bar.occ, { x: $event.clientX, y: $event.clientY })"
               >
-                <span class="ad-title">{{ o.task.title }}</span>
-              </button>
-              <span v-if="allDayItemsFor(d).length > 3" class="dt-allday-more">
-                +{{ allDayItemsFor(d).length - 3 }}
-              </span>
+                <span
+                  v-if="allDayBarMeta(bar).fill > 0"
+                  class="ad-fill"
+                  :style="{ width: `${allDayBarMeta(bar).fill * 100}%` }"
+                  aria-hidden="true"
+                />
+                <button
+                  v-if="!storeState.readOnly"
+                  type="button"
+                  class="ad-check"
+                  :class="{ checked: bar.occ.done }"
+                  :title="bar.occ.done ? '标记为未完成' : '标记为完成'"
+                  :aria-label="bar.occ.done ? '标记为未完成' : '标记为完成'"
+                  @pointerdown.stop
+                  @click.stop="onToggleDone(bar.occ)"
+                >
+                  <svg v-if="bar.occ.done" viewBox="0 0 12 12" aria-hidden="true">
+                    <path d="M2.6 6.2 5 8.5l4.4-4.9" />
+                  </svg>
+                </button>
+                <span class="ad-title">{{ bar.occ.task.title }}</span>
+                <span v-if="allDayBarMeta(bar).text" class="ad-meta">{{ allDayBarMeta(bar).text }}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -3118,7 +3252,7 @@ onBeforeUnmount(() => {
                     </div>
 
                     <div v-if="showBlockTime(b)" class="blk-time">
-                      <span>{{ formatRangeLabel(b.startMin, b.endMin, false) }}</span><span v-if="b.showDuration"> · {{ formatDurationLabel(b.endMin - b.startMin) }}</span>
+                      <span>{{ formatRangeLabel(b.startMin, b.endMin, false) }}</span><span v-if="b.showDuration"> · {{ formatDurationLabel(b.endMin - b.startMin) }}</span><span v-if="b.isDraft && b.spanDaysCount > 1 && b.isSpanHead" class="blk-span-tag"> · 共 {{ b.spanDaysCount }} 天</span>
                     </div>
 
                     <button
@@ -3783,45 +3917,175 @@ onBeforeUnmount(() => {
   margin-top: 4px;
 }
 
+.dt-allday-viewport {
+  max-height: 98px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.dt-allday-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+.dt-allday-strip {
+  position: relative;
+  will-change: transform;
+}
+
+.dt-allday-cols-bg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
 .dt-allday-col {
   flex: none;
   box-sizing: border-box;
-  padding: 0 3px;
-  display: flex;
-  flex-direction: column;
-  gap: 2.5px;
-  min-width: 0;
+  height: 100%;
+  border-left: 1px solid var(--dt-col-sep);
 }
 
-.dt-allday-chip {
-  height: 20px;
-  padding: 0 6px 0 8px;
-  border-radius: 6px;
+.dt-allday-bars {
   position: relative;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
+  height: 100%;
+  pointer-events: none;
+}
+
+.dt-allday-bar {
+  position: absolute;
+  box-sizing: border-box;
+  z-index: 2;
+  pointer-events: auto;
   display: flex;
   align-items: center;
-  text-align: left;
+  gap: 4px;
+  padding: 0 6px 0 4px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 580;
+  line-height: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+  background: color-mix(in srgb, var(--ev-bar, #64748b) 22%, var(--ws-card-bg, #ffffff));
+  border: 1px solid color-mix(in srgb, var(--ev-bar, #64748b) 34%, transparent);
+  color: color-mix(in srgb, var(--ev-bar, #334155) 74%, #111111);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    filter 200ms ease,
+    opacity 200ms ease;
+}
+
+.dt-allday-bar:hover {
+  background: color-mix(in srgb, var(--ev-bar, #64748b) 30%, var(--ws-card-bg, #ffffff));
+}
+
+.dt-allday-bar.is-multi {
+  background: var(--ev-bar, #64748b);
+  border: 0;
+  color: var(--on-bar, #ffffff);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+
+.dt-allday-bar.is-multi:hover {
+  filter: brightness(0.94);
+}
+
+.dt-allday-bar.cont-l {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.dt-allday-bar.cont-r {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.dt-allday-bar.done {
+  opacity: 0.56;
+}
+
+.dt-allday-bar.done .ad-title {
+  text-decoration: line-through;
+}
+
+.ad-fill {
+  position: absolute;
+  z-index: -1;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--ev-bar, #64748b) 78%, #000000);
+  pointer-events: none;
+}
+
+.ad-check {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.2px solid color-mix(in srgb, var(--ev-bar, #64748b) 72%, currentColor);
+  background: transparent;
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
 }
 
-.dt-allday-chip.done {
-  opacity: 0.5;
-  text-decoration: line-through;
+.dt-allday-bar.is-multi .ad-check {
+  border-color: color-mix(in srgb, var(--on-bar, #ffffff) 86%, transparent);
+}
+
+.ad-check.checked {
+  background: currentColor;
+  border-color: currentColor;
+}
+
+.ad-check svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: var(--ws-card-bg, #ffffff);
+  stroke-width: 1.8;
+}
+
+.dt-allday-bar.is-multi .ad-check.checked {
+  background: rgba(255, 255, 255, 0.25);
+  border-color: var(--on-bar, #ffffff);
+}
+
+.dt-allday-bar.is-multi .ad-check svg {
+  stroke: var(--on-bar, #ffffff);
 }
 
 .ad-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
-.dt-allday-more {
-  font-size: 10px;
-  color: var(--dt-muted);
-  padding-left: 4px;
+.ad-meta {
+  font-size: 10.5px;
+  opacity: 0.88;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.dt-allday-bar.sf-dimmed {
+  filter: grayscale(1) saturate(0.08);
+  opacity: 0.55;
+}
+
+.dt-allday-bar.sf-dissolved {
+  filter: grayscale(1) blur(6px);
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* ---------------------------------------------------------------- Viewport, HUD & Timeline Grid */
@@ -4079,7 +4343,7 @@ onBeforeUnmount(() => {
   position: absolute;
   left: 3px;
   right: 3px;
-  border-radius: 9px;
+  border-radius: 4px;
   padding: 5px 9px;
   background: color-mix(in srgb, var(--ghost-color) 18%, var(--dt-surface));
   border: 1.5px dashed var(--ghost-color);
@@ -4110,7 +4374,7 @@ onBeforeUnmount(() => {
 .dt-event {
   position: absolute;
   box-sizing: border-box;
-  border-radius: 9px;
+  border-radius: 4px;
   padding: 5px 8px 5px 10px;
   overflow: hidden;
   cursor: grab;
@@ -4141,8 +4405,8 @@ onBeforeUnmount(() => {
   z-index: 16;
 }
 
-.dt-event.single.selected .blk-time,
-.dt-event.single.selected .blk-dur {
+.dt-event.single.selected:not(.draft) .blk-time,
+.dt-event.single.selected:not(.draft) .blk-dur {
   color: var(--dt-active-muted);
 }
 
@@ -4170,7 +4434,7 @@ onBeforeUnmount(() => {
 
 .dt-event.cluster.cluster-capsule {
   padding: 5px 4px;
-  border-radius: 13px;
+  border-radius: 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -4209,7 +4473,7 @@ onBeforeUnmount(() => {
 }
 
 .dt-event.sf-dimmed,
-.dt-allday-chip.sf-dimmed {
+.dt-allday-bar.sf-dimmed {
   filter: grayscale(1) saturate(0.08);
   opacity: 0.6;
   background: #eae9e6 !important;
@@ -4217,7 +4481,7 @@ onBeforeUnmount(() => {
 }
 
 .dt-event.sf-dissolved,
-.dt-allday-chip.sf-dissolved {
+.dt-allday-bar.sf-dissolved {
   filter: grayscale(1) blur(6px);
   opacity: 0;
   transform: scale(0.955);
@@ -4226,9 +4490,14 @@ onBeforeUnmount(() => {
 
 .dt-event.draft {
   pointer-events: none;
-  background: color-mix(in srgb, var(--ev-bar, #ee632c) 24%, var(--dt-surface));
+  background: color-mix(in srgb, var(--ev-bar, #ee632c) 20%, var(--dt-surface));
   border: 1.5px solid var(--ev-bar, #ee632c);
   color: var(--dt-ink);
+}
+
+.dt-event.draft .blk-time,
+.dt-event.draft .blk-dur {
+  color: color-mix(in srgb, var(--ev-bar, #ee632c) 68%, var(--dt-ink));
 }
 
 .dt-event.draft.pending-draft {
@@ -4247,7 +4516,12 @@ onBeforeUnmount(() => {
 
 .dt-event.dense {
   padding: 2px 5px 2px 7px;
-  border-radius: 7px;
+  border-radius: 4px;
+}
+
+.blk-span-tag {
+  font-weight: 620;
+  color: var(--dt-coral);
 }
 
 .blk-top {
@@ -4632,8 +4906,14 @@ html[data-ws-theme='dark'] .dt-root .dt-snap-guide {
 }
 
 html[data-ws-theme='dark'] .dt-root .dt-event.sf-dimmed,
-html[data-ws-theme='dark'] .dt-root .dt-allday-chip.sf-dimmed {
+html[data-ws-theme='dark'] .dt-root .dt-allday-bar.sf-dimmed {
   background: #22242b !important;
   color: rgba(242, 240, 235, 0.44) !important;
+}
+
+html[data-ws-theme='dark'] .dt-root .dt-allday-bar:not(.is-multi) {
+  background: color-mix(in srgb, var(--ev-bar, #64748b) 28%, #181a20);
+  border-color: color-mix(in srgb, var(--ev-bar, #64748b) 44%, transparent);
+  color: color-mix(in srgb, var(--ev-bar, #cbd5e1) 32%, #ffffff);
 }
 </style>

@@ -195,6 +195,7 @@ export function layoutDayEvents(items: DayLayoutInput[], preferRightId?: string)
 
 export interface PendingTimelineDraft {
   date: ISODate;
+  endDate?: ISODate;
   startMin: number;
   endMin: number;
   title: string;
@@ -206,7 +207,7 @@ export interface PendingTimelineDraft {
 
 /** Projects a timed task draft into a live pending timeline block (`null` for all-day tasks). */
 export function pendingDraftFromTask(
-  t: Pick<Task, 'start' | 'time' | 'duration' | 'title' | 'color' | 'groupId'>,
+  t: Pick<Task, 'start' | 'time' | 'duration' | 'title' | 'color' | 'groupId'> & { end?: ISODate },
   rev = 0,
 ): PendingTimelineDraft | null {
   if (!t.time) return null;
@@ -215,6 +216,7 @@ export function pendingDraftFromTask(
   const endMin = Math.min(DAY_MINUTES, startMin + dur);
   return {
     date: t.start,
+    ...(t.end && t.end > t.start ? { endDate: t.end } : {}),
     startMin,
     endMin,
     title: t.title.trim() || '新建事项',
@@ -228,11 +230,11 @@ export function pendingDraftFromTask(
 /** Applies a timeline move/resize patch back onto an open editor draft task, preserving day span. */
 export function applyTimelineDraftPatch(
   t: Task,
-  patch: { date: ISODate; startMin: number; endMin: number },
+  patch: { date: ISODate; endDate?: ISODate; startMin: number; endMin: number },
 ): void {
   const span = Math.max(0, diffDays(t.start, t.end));
   t.start = patch.date;
-  t.end = addDays(patch.date, span);
+  t.end = patch.endDate && patch.endDate >= patch.date ? patch.endDate : addDays(patch.date, span);
   t.time = formatMinToHHMM(patch.startMin);
   t.duration = Math.max(MIN_DURATION, patch.endMin - patch.startMin);
 }

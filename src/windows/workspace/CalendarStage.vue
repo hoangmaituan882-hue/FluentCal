@@ -502,12 +502,12 @@ function clearSpotlight() {
   color: var(--ws-ink);
 }
 
-/* High-Craft Soft Pastel Full-Color Event Blocks inside Workspace Calendar (desk widget untouched) */
+/* High-Craft Soft Pastel Full-Color Event Blocks inside Workspace Calendar (unified 4px radius with desk widget) */
 .ws-cal-frame :deep(.chip:not(.bar)) {
   background: color-mix(in srgb, var(--bar, #64748b) 22%, var(--ws-card-bg));
   border: 1px solid color-mix(in srgb, var(--bar, #64748b) 34%, transparent);
   color: color-mix(in srgb, var(--bar, #334155) 72%, #111111);
-  border-radius: 6px;
+  border-radius: 4px;
   padding: 0 6px 0 4px;
   text-shadow: none;
   font-weight: 560;
@@ -533,7 +533,7 @@ function clearSpotlight() {
 }
 
 .ws-cal-frame :deep(.chip.bar) {
-  border-radius: 6px;
+  border-radius: 4px;
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
 }
 
@@ -542,7 +542,7 @@ function clearSpotlight() {
   background: color-mix(in srgb, var(--pill-accent, var(--ev-bar, #64748b)) 22%, var(--ws-card-bg));
   border: 1px solid color-mix(in srgb, var(--pill-accent, var(--ev-bar, #64748b)) 34%, transparent);
   color: color-mix(in srgb, var(--pill-accent, var(--ev-bar, #334155)) 72%, #111111);
-  border-radius: 7px;
+  border-radius: 4px;
   padding-left: 8px;
 }
 
@@ -556,7 +556,7 @@ function clearSpotlight() {
   background: color-mix(in srgb, var(--ev-accent, var(--ev-bar, #64748b)) 22%, var(--ws-card-bg));
   border: 1px solid color-mix(in srgb, var(--ev-accent, var(--ev-bar, #64748b)) 36%, transparent);
   color: color-mix(in srgb, var(--ev-accent, var(--ev-bar, #334155)) 72%, #111111);
-  border-radius: 9px;
+  border-radius: 4px;
   padding-left: 10px;
   box-shadow: 0 1px 3px color-mix(in srgb, var(--ev-accent, var(--ev-bar, #64748b)) 12%, transparent);
 }

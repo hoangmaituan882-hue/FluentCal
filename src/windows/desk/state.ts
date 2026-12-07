@@ -63,12 +63,14 @@ export function clearPendingDraft(): void {
 
 export function updatePendingDraftFromTimeline(patch: {
   date: ISODate;
+  endDate?: ISODate;
   startMin: number;
   endMin: number;
 }): void {
   const prev = ui.pendingDraft;
   ui.pendingDraft = {
     date: patch.date,
+    endDate: patch.endDate ?? (prev?.endDate && prev.date ? addDays(patch.date, Math.max(0, Math.round((Date.parse(prev.endDate) - Date.parse(prev.date)) / 86_400_000))) : patch.date),
     startMin: patch.startMin,
     endMin: patch.endMin,
     title: prev?.title || '新建事项',

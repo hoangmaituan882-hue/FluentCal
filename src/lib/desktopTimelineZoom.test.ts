@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { Task } from '@/types';
+import type { Occurrence } from '@/lib/recur';
 import {
   DESKTOP_DEFAULT_HOUR_H,
   DESKTOP_MAX_DAYS,
@@ -16,6 +18,7 @@ import {
   desktopHeaderTier,
   desktopHourLabelStep,
   formatDensityLabel,
+  layoutAllDayStrip,
   normalizeWheelDelta,
   shouldClusterDesktop,
   showDesktopFineTicks,
@@ -123,5 +126,41 @@ describe('desktopTimelineZoom physics & anchoring', () => {
     expect(formatDensityLabel(60)).toBe('100% · 标准');
     expect(formatDensityLabel(28)).toContain('全览');
     expect(formatDensityLabel(114)).toContain('详尽');
+  });
+
+  it('packs multi-day all-day occurrences into continuous unified bars with clean lane packing', () => {
+    const dates = ['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15'] as const;
+    const makeAllDay = (id: string, title: string, start: string, end: string, order = 0): Occurrence => {
+      const task: Task = {
+        id,
+        title,
+        start,
+        end,
+        done: false,
+        progress: 0,
+        order,
+        createdAt: 0,
+        updatedAt: 0,
+      };
+      return { task, date: start, start, end, done: false };
+    };
+
+    const { bars, laneCount } = layoutAllDayStrip(dates, [
+      makeAllDay('a', '测试验收', '2026-12-11', '2026-12-15', 0),
+      makeAllDay('b', '周四单日', '2026-12-10', '2026-12-10', 1),
+      makeAllDay('c', '重叠跨日', '2026-12-12', '2026-12-14', 2),
+      makeAllDay('d', '越界延续', '2026-12-08', '2026-12-11', 3),
+    ]);
+
+    expect(bars).toHaveLength(4);
+    const main = bars.find((b) => b.occ.task.id === 'a')!;
+    expect(main).toMatchObject({ col: 1, span: 5, multiDay: true, contLeft: false, contRight: false });
+
+    const edge = bars.find((b) => b.occ.task.id === 'd')!;
+    expect(edge).toMatchObject({ col: 0, span: 2, multiDay: true, contLeft: true, contRight: false });
+
+    const overlap = bars.find((b) => b.occ.task.id === 'c')!;
+    expect(overlap.lane).not.toBe(main.lane);
+    expect(laneCount).toBe(2);
   });
 });

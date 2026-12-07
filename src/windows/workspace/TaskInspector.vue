@@ -89,6 +89,7 @@ function syncPendingFromInspector() {
   if (
     cur &&
     cur.date === pd.date &&
+    (cur.endDate ?? cur.date) === (pd.endDate ?? pd.date) &&
     cur.startMin === pd.startMin &&
     cur.endMin === pd.endMin &&
     cur.title === pd.title &&
@@ -153,6 +154,7 @@ watch(
     isNew,
     () => draft.value?.title,
     () => draft.value?.start,
+    () => draft.value?.end,
     () => draft.value?.time,
     () => draft.value?.duration,
     () => draft.value?.color,

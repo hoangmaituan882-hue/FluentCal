@@ -1,3 +1,6 @@
+import type { ISODate } from '@/types';
+import type { Occurrence } from '@/lib/recur';
+import { diffDays } from '@/lib/date';
 import { clamp, rubberBand } from '@/lib/calicoTimeline';
 
 export const DESKTOP_MIN_DAYS = 1;
@@ -216,4 +219,105 @@ export function formatDensityLabel(hourHeight: number): string {
   if (hourHeight <= 72) return `${pct}% · 标准`;
   if (hourHeight <= 98) return `${pct}% · 宽松`;
   return `${pct}% · 详尽`;
+}
+
+export interface AllDayStripBar {
+  key: string;
+  occ: Occurrence;
+  /** 0-based start column inside `bufferDates`. */
+  col: number;
+  /** Number of consecutive columns spanned inside `bufferDates`. */
+  span: number;
+  /** 0-based vertical track lane (non-overlapping). */
+  lane: number;
+  /** First visible date of this bar segment inside `bufferDates`. */
+  segStart: ISODate;
+  /** True when the occurrence begins before `bufferDates[0]`. */
+  contLeft: boolean;
+  /** True when the occurrence continues past `bufferDates[bufferDates.length - 1]`. */
+  contRight: boolean;
+  /** True when `occ.start !== occ.end`. */
+  multiDay: boolean;
+}
+
+/**
+ * Packs all-day occurrences across an arbitrary contiguous `bufferDates` strip into
+ * continuous spanning horizontal bars (matching Desk MonthView's WeekRow bar layout).
+ * Multi-day spans occupy top lanes first; non-overlapping items share lanes tightly.
+ */
+export function layoutAllDayStrip(
+  bufferDates: readonly ISODate[],
+  allDayOccs: readonly Occurrence[],
+  completedLast = false,
+): { bars: AllDayStripBar[]; laneCount: number } {
+  if (!bufferDates.length || !allDayOccs.length) {
+    return { bars: [], laneCount: 0 };
+  }
+  const bufStart = bufferDates[0];
+  const bufEnd = bufferDates[bufferDates.length - 1];
+  const totalCols = bufferDates.length;
+
+  // Deduplicate occurrences overlapping this buffer window
+  const seen = new Set<string>();
+  const relevant: Occurrence[] = [];
+  for (const o of allDayOccs) {
+    if (o.end < bufStart || o.start > bufEnd) continue;
+    const key = `${o.task.id}@${o.date}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    relevant.push(o);
+  }
+
+  relevant.sort((a, b) => {
+    const am = a.start !== a.end ? 0 : 1;
+    const bm = b.start !== b.end ? 0 : 1;
+    if (am !== bm) return am - bm;
+    if (a.start !== b.start) return a.start < b.start ? -1 : 1;
+    const al = diffDays(a.start, a.end);
+    const bl = diffDays(b.start, b.end);
+    if (al !== bl) return bl - al;
+    if (completedLast && a.done !== b.done) return a.done ? 1 : -1;
+    return a.task.order - b.task.order || a.task.id.localeCompare(b.task.id);
+  });
+
+  const used: boolean[][] = Array.from({ length: totalCols }, () => []);
+  const bars: AllDayStripBar[] = [];
+  let maxLane = -1;
+
+  for (const occ of relevant) {
+    const segStart = occ.start < bufStart ? bufStart : occ.start;
+    const segEnd = occ.end > bufEnd ? bufEnd : occ.end;
+    const col = clamp(diffDays(bufStart, segStart), 0, totalCols - 1);
+    const endCol = clamp(diffDays(bufStart, segEnd), col, totalCols - 1);
+    const span = endCol - col + 1;
+
+    let lane = 0;
+    while (true) {
+      let clash = false;
+      for (let c = col; c < col + span; c++) {
+        if (used[c][lane]) {
+          clash = true;
+          break;
+        }
+      }
+      if (!clash) break;
+      lane++;
+    }
+    for (let c = col; c < col + span; c++) used[c][lane] = true;
+    if (lane > maxLane) maxLane = lane;
+
+    bars.push({
+      key: `${occ.task.id}@${occ.date}`,
+      occ,
+      col,
+      span,
+      lane,
+      segStart,
+      contLeft: occ.start < bufStart,
+      contRight: occ.end > bufEnd,
+      multiDay: occ.start !== occ.end,
+    });
+  }
+
+  return { bars, laneCount: maxLane + 1 };
 }
